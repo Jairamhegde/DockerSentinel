@@ -134,10 +134,18 @@ diagnosis accuracy (target > 85%), controller memory (< 100 MB), idle CPU.
 **After MVP:** analyzer/generator CLI → GitHub Action → FastAPI dashboard → Ansible + k3s
 online → evaluation chapter.
 
-## Status (as of 27 Oct 2026)
-- Phase 1 review deck updated for this direction (lit survey of 10 papers).
-- An earlier plain-Docker prototype exists (event listener, collector, rule-based
-  diagnosis, SQLite, CLI). Keep it; do not delete or rewrite it without asking.
-- Next step: Day 1 failure lab on branch `day1-k8s-lab`.
-- Open item: confirm with the guide that the Kubernetes-first direction fits the
-  approved synopsis (originally plain-Docker focused).
+## Status (as of 22 Nov 2026)
+- MVP done on branch `day1-k8s-lab`: controller in `controller/` (21 tests passing)
+  diagnoses and recovers OOM, bad image, bad release; reports missing Secret.
+  Manifest is `controller/deploy/install.yaml`; demo is `controller/demo/demo.sh`.
+- Faculty reviewed it, approved the idea, and asked us to use **Ansible + Kubernetes**.
+- The earlier plain-Docker prototype (`sentinel/`) is kept; do not delete it without asking.
+
+## Phase 2 order (do in this sequence)
+1. **MVP leftovers:** push the branch (the user pushes; Claude only prints commands),
+   test `install.yaml` (controller running inside the kind cluster), test Telegram alerts.
+2. **Ansible playbook:** install k3s on a VM and deploy the DockSentinel controller.
+3. **Repo analyzer/generator CLI** (`docksentinel init`).
+4. **Reusable GitHub Action.**
+5. **FastAPI dashboard.**
+6. **Evaluation vs plain Kubernetes.**
