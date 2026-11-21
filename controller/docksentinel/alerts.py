@@ -40,10 +40,18 @@ class Alerter:
         text = render(inc, dx, out)
         print(text, flush=True)
         if self.token and self.chat:
-            self._telegram(text)
+            self._telegram(self._telegram_text(text))
 
-    def info(self, msg: str) -> None:
+    def info(self, msg: str, telegram: bool = False) -> None:
         print(f"[docksentinel] {msg}", flush=True)
+        # Only opt-in messages go to Telegram (e.g. the startup check); routine
+        # progress lines would be spam on a phone.
+        if telegram and self.token and self.chat:
+            self._telegram(self._telegram_text(msg))
+
+    def _telegram_text(self, text: str) -> str:
+        # Telegram rejects messages over 4096 characters.
+        return text[:4000]
 
     def _telegram(self, text: str) -> None:
         data = urllib.parse.urlencode({"chat_id": self.chat, "text": text}).encode()

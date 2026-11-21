@@ -60,6 +60,13 @@ spec:
         - name: controller
           image: docksentinel:0.1.0
           imagePullPolicy: IfNotPresent
+          # Optional Telegram alerts. Create the Secret first (see README); if it
+          # does not exist the controller still starts and alerts stay console-only.
+          env:
+            - name: TELEGRAM_BOT_TOKEN
+              valueFrom: {secretKeyRef: {name: docksentinel-telegram, key: token, optional: true}}
+            - name: TELEGRAM_CHAT_ID
+              valueFrom: {secretKeyRef: {name: docksentinel-telegram, key: chat_id, optional: true}}
           resources:
             requests: {memory: "64Mi", cpu: "20m"}
             limits: {memory: "128Mi", cpu: "200m"}

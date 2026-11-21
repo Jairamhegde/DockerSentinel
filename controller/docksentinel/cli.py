@@ -27,7 +27,8 @@ def cmd_watch(args: argparse.Namespace) -> int:
         dry_run=args.dry_run, all_deployments=args.all_deployments,
         verify_seconds=args.verify_seconds))
     scope = args.namespace or "all namespaces"
-    engine.alerter.info(f"watching {scope} (dry-run={args.dry_run}); press Ctrl+C to stop")
+    engine.alerter.info(f"watching {scope} (dry-run={args.dry_run}); press Ctrl+C to stop",
+                       telegram=True)  # startup message proves the alert wiring works
     try:
         while True:
             engine.refresh_good_revisions(args.namespace)

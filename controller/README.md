@@ -66,3 +66,6 @@ tests/          unit + engine tests with a fake cluster
 ```
 
 Telegram alerts (optional): `export TELEGRAM_BOT_TOKEN=... TELEGRAM_CHAT_ID=...`
+In the cluster, create the Secret before applying `install.yaml`:
+`kubectl -n docksentinel create secret generic docksentinel-telegram --from-literal=token=... --from-literal=chat_id=...`
+(the namespace must exist first: `kubectl create namespace docksentinel`).
