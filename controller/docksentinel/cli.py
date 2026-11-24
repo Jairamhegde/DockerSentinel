@@ -3,6 +3,7 @@
   docksentinel watch -n demo            watch a namespace and self-heal
   docksentinel watch -n demo --dry-run  diagnose only, never change anything
   docksentinel incidents                show incident history
+  docksentinel init <repo>              generate Dockerfile and Kubernetes files for a repo
   docksentinel dashboard                web dashboard on http://127.0.0.1:8080
   docksentinel diagnose pod.json        diagnose a saved `kubectl get pod -o json`
 """
@@ -60,6 +61,15 @@ def cmd_incidents(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_init(args: argparse.Namespace) -> int:
+    try:
+        from docksentinel_init.main import run
+    except ImportError:
+        print("`init` lives in the cli/ package:  pip install -e cli")
+        return 1
+    return run(args.init_args)
+
+
 def cmd_dashboard(args: argparse.Namespace) -> int:
     try:
         import uvicorn
@@ -115,6 +125,10 @@ def main(argv: list[str] | None = None) -> int:
     i = sub.add_parser("incidents", help="show recorded incidents")
     i.add_argument("--limit", type=int, default=20)
     i.set_defaults(func=cmd_incidents)
+
+    ini = sub.add_parser("init", help="generate Dockerfile + k8s files for a repo (see cli/)")
+    ini.add_argument("init_args", nargs=argparse.REMAINDER, help="<repo> [--image NAME] [--dry-run]")
+    ini.set_defaults(func=cmd_init)
 
     dash = sub.add_parser("dashboard", help="web page with incident history and stats")
     dash.add_argument("--host", default="127.0.0.1")
