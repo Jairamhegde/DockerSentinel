@@ -25,7 +25,7 @@ def cmd_watch(args: argparse.Namespace) -> int:
     kube = Kube(in_cluster=args.in_cluster)
     engine = Engine(kube, Store(args.db), load_rules(args.rules), Alerter(), Settings(
         dry_run=args.dry_run, all_deployments=args.all_deployments,
-        verify_seconds=args.verify_seconds))
+        verify_seconds=args.verify_seconds, probation_minutes=args.probation_minutes))
     scope = args.namespace or "all namespaces"
         # Terminal only: instructions for the person at the keyboard
     engine.alerter.info(f"watching {scope} (dry-run={args.dry_run}); press Ctrl+C to stop")
@@ -49,11 +49,13 @@ def cmd_incidents(args: argparse.Namespace) -> int:
         print("No incidents recorded yet.")
         return 0
     print(f"{'#':>3}  {'time (UTC)':19}  {'deployment':22}  {'cause':14}  {'action':12}  "
-          f"{'status':10}  {'recovery':>8}")
+          f"{'status':10}  {'recovery':>8}  note")
     for r in rows:
         rec = f"{r['recovery_seconds']:.0f}s" if r["recovery_seconds"] else "-"
+        # 'unstable' = the fix did not last; 'after #N' = this failure repeated recovery #N
+        note = f"after #{r['previous_incident_id']} (unstable)" if r["previous_incident_id"] else ""
         print(f"{r['id']:>3}  {r['detected_at'][:19]:19}  {r['namespace'] + '/' + r['deployment']:22.22}  "
-              f"{r['rule']:14.14}  {r['action']:12}  {r['status']:10}  {rec:>8}")
+              f"{r['rule']:14.14}  {r['action']:12}  {r['status']:10}  {rec:>8}  {note}")
     return 0
 
 
@@ -90,6 +92,9 @@ def main(argv: list[str] | None = None) -> int:
                         "docksentinel.io/enabled=true")
     w.add_argument("--verify-seconds", type=int, default=30,
                    help="how long a fix must stay healthy (default: %(default)s)")
+    w.add_argument("--probation-minutes", type=int, default=10,
+                   help="if a recovered Deployment fails again within this many minutes, "
+                        "the recovery is marked unstable (default: %(default)s)")
     w.add_argument("--in-cluster", action="store_true", help="use in-cluster credentials")
     w.set_defaults(func=cmd_watch)
 
