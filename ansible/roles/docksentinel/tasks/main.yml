@@ -1,0 +1,53 @@
+- name: Build the controller image on the laptop
+  ansible.builtin.command: docker build -q -t {{ controller_image }} {{ controller_dir }}
+  delegate_to: localhost
+  become: false
+  changed_when: true
+
+- name: Save the image to a tar file
+  ansible.builtin.command: docker save -o /tmp/docksentinel-image.tar {{ controller_image }}
+  delegate_to: localhost
+  become: false
+  changed_when: true
+
+- name: Copy the image to the VM
+  ansible.builtin.copy:
+    src: /tmp/docksentinel-image.tar
+    dest: /tmp/docksentinel-image.tar
+    mode: "0600"
+
+- name: Import the image into k3s's container runtime
+  ansible.builtin.command: k3s ctr images import /tmp/docksentinel-image.tar
+  changed_when: true
+
+- name: Copy install.yaml (namespace, RBAC, Deployment)
+  ansible.builtin.copy:
+    src: "{{ controller_dir }}/deploy/install.yaml"
+    dest: /tmp/install.yaml
+    mode: "0644"
+
+- name: Apply install.yaml
+  ansible.builtin.command: k3s kubectl apply -f /tmp/install.yaml
+  register: applied
+  changed_when: "'unchanged' not in applied.stdout"
+
+# Only if both variables are set in your shell. no_log keeps the token out of Ansible's output.
+- name: Create the Telegram Secret from local environment variables
+  ansible.builtin.shell: |
+    k3s kubectl -n docksentinel create secret generic docksentinel-telegram \
+      --from-literal=token="$TG_TOKEN" --from-literal=chat_id="$TG_CHAT" \
+      --dry-run=client -o yaml | k3s kubectl apply -f -
+  environment:
+    TG_TOKEN: "{{ telegram_token }}"
+    TG_CHAT: "{{ telegram_chat_id }}"
+  when: telegram_token | length > 0 and telegram_chat_id | length > 0
+  no_log: true
+  changed_when: true
+
+- name: Restart the controller so it picks up the new image and Secret
+  ansible.builtin.command: k3s kubectl -n docksentinel rollout restart deploy/docksentinel
+  changed_when: true
+
+- name: Wait for the controller to be ready
+  ansible.builtin.command: k3s kubectl -n docksentinel rollout status deploy/docksentinel --timeout=120s
+  changed_when: false

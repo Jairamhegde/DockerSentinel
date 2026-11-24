@@ -1,0 +1,10 @@
+# Run:  ansible-playbook site.yml        (after `source ~/.docksentinel.env`)
+# A "play" maps hosts to roles; a "role" is a folder of tasks. Order matters:
+# k3s first (the cluster), then the controller, then the demo apps to heal.
+- name: Install k3s, DockSentinel and the demo apps
+  hosts: k3s_server
+  become: true
+  roles:
+    - k3s
+    - docksentinel
+    - demo
