@@ -13,13 +13,14 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8.0"]
+dashboard = ["fastapi>=0.110", "uvicorn>=0.29", "jinja2>=3.1"]
+dev = ["pytest>=8.0", "httpx>=0.27", "docksentinel[dashboard]"]
 
 [project.scripts]
 docksentinel = "docksentinel.cli:main"
 
 [tool.setuptools]
-packages = ["docksentinel"]
+packages = ["docksentinel", "docksentinel.dashboard"]
 
 [tool.setuptools.package-data]
-docksentinel = ["rules.yaml"]
+docksentinel = ["rules.yaml", "dashboard/templates/*.html", "dashboard/static/*"]

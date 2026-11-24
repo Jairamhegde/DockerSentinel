@@ -86,3 +86,17 @@ kubectl -n docksentinel logs -f deploy/docksentinel
 
 Verified live: with the controller running as a pod (`--in-cluster`), `./demo/demo.sh break oom`
 is fixed by raising memory, and `break bad-image` is fixed by a rollback to the last good revision.
+
+## Dashboard
+
+```bash
+pip install -e ".[dashboard]"
+docksentinel dashboard            # http://127.0.0.1:8080, reads docksentinel.db
+```
+
+Summary cards (incidents, success rate, mean recovery time, unstable recoveries), a chart of
+incidents by cause, the incident list, and a detail page per incident (diagnosis, action,
+last log lines). Read-only; plain HTML + Jinja2, Chart.js is bundled, so it works offline.
+It reads the SQLite file written by `docksentinel watch` (run from the laptop). A controller
+running in the cluster keeps its database inside the pod (MVP), so use `kubectl cp` to copy
+`/data/docksentinel.db` out, or add a PersistentVolume later.
