@@ -17,13 +17,65 @@ safely recovers its runtime failures, explaining every failure in plain English.
 - DockSentinel = generation + diagnosis + cause-specific, **verified** recovery with safe
   rollback, aimed at small teams and beginners.
 
-## The team's level
-The team knows Docker basics (images, containers, push/pull, containerizing simple
-Node.js apps) and is **new to Kubernetes**. When working with them:
-- Explain each step in plain words; introduce Kubernetes concepts as they appear.
+## The team's level and how to work with us
+The team knows Docker basics and is **new to Kubernetes and Ansible**.
+- Explain each step in plain words; introduce Kubernetes/Ansible concepts as they appear.
 - Prefer simple, readable code over clever code. Comment the why, not the what.
 - Ask before running `sudo`, pushing to GitHub, or deleting anything.
-- Work on feature branches; commit in small steps; never push without permission.
+- Work on feature branches (`feature/<name>`), commit in small steps, never push without permission.
+- After each module: run `pytest -q`, show a short "what we built / how to demo it" summary.
+- Never put secrets (Telegram token, passwords) in code or Git. Secrets come from
+  environment variables (`~/.docksentinel.env`, outside the repo) or Kubernetes Secrets.
+
+## Current status (as of 25 Nov 2026)
+- **MVP done** on branch `day1-k8s-lab`: controller in `controller/` (21+ tests passing)
+  diagnoses and recovers OOM (raise memory), bad image and bad release (rollback to last
+  good revision), detects memory leak, reports missing Secret. Live-tested on the kind cluster.
+- **Telegram alerts done and tested** (bot created via BotFather; token/chat ID in
+  `~/.docksentinel.env`; in-cluster via Secret `docksentinel-telegram`, keys `token`, `chat_id`).
+  Startup message made phone-friendly on branch `feature/telegram-startup-msg` (merge it).
+- Faculty review (3 Nov): idea approved; direction is **Ansible + Kubernetes**.
+  Faculty question to answer: "verification is 30 s — what if the app breaks after a minute?"
+  → answered by the probation feature below.
+- Local cluster: kind cluster `docksentinel`, kube context `kind-docksentinel`.
+  (A stale minikube context once caused "No route to host 192.168.49.2" — check
+  `kubectl config current-context` first.)
+- The earlier plain-Docker prototype (`sentinel/`, `demo-app/`, top-level `pyproject.toml`,
+  `plan.md`) is kept for history; do not delete it without asking.
+
+## Build plan for the status review (do in this order)
+Goal: show the project as nearly complete — every part of the architecture working at
+least in a basic, demoable form. Keep each module small and working; polish later.
+
+1. **Housekeeping (15 min):** merge `feature/telegram-startup-msg`; move old prototype
+   files into `legacy/` (ask first); rewrite top-level `README.md` for the Kubernetes version
+   (what it is, architecture, folder layout, quick start).
+2. **Probation feature** (`controller/`): verification time stays configurable
+   (`--verify-seconds`, default 30). Add `--probation-minutes` (default 10). If the same
+   Deployment fails again within probation after a recovery: link the new incident to the
+   previous one (`previous_incident_id`), mark the previous outcome `unstable` in SQLite,
+   and do not keep that revision as last good. Show it in `docksentinel incidents`. Tests.
+3. **In-cluster run:** build the controller image, `kind load`, apply
+   `controller/deploy/install.yaml`, confirm it heals the demo apps from inside the cluster
+   (`--in-cluster`). Fix anything that breaks.
+4. **Ansible + k3s** (`ansible/`): inventory, playbook `site.yml` with roles:
+   `k3s` (install k3s, fetch kubeconfig), `docksentinel` (import image, create Telegram
+   Secret from local env vars, apply install.yaml), `demo` (deploy demo apps).
+   Target: a local VM via Multipass (Ubuntu 24.04, 2 CPU, 4 GB); the same playbook later
+   works on a cloud VM. README with exact commands.
+5. **FastAPI dashboard** (`controller/docksentinel/dashboard/`): `docksentinel dashboard`
+   command; reads the SQLite store; pages: incident list (cause, action, status,
+   recovery time), incident detail (diagnosis, logs), summary cards (total incidents,
+   success rate, mean recovery time) and one Chart.js chart. Plain HTML + Jinja2, no build step.
+6. **Repo analyzer/generator CLI** (`cli/`, command `docksentinel init <repo>`):
+   Node.js first (Python if time). Analyzer → profile (stack, version, start command,
+   port, env vars). Jinja2 templates → `Dockerfile`, `.dockerignore`, `k8s/deployment.yaml`
+   (with label `docksentinel.io/enabled: "true"`, probes, requests/limits),
+   `k8s/service.yaml`, `.github/workflows/build.yml`. Refuses to overwrite. Test on a sample app.
+7. **Evaluation script** (`eval/`): inject each failure scenario N times with DockSentinel
+   on and off (plain Kubernetes); record time to recovery, success, correct diagnosis;
+   output a CSV and a summary table. Real measured numbers only — these go into the paper.
+8. **Reusable GitHub Action** (`action/`) — after the review if no time.
 
 ## Architecture
 
@@ -34,118 +86,84 @@ Node.js apps) and is **new to Kubernetes**. When working with them:
 - **Generator:** fills **Jinja2 templates** (not an LLM) → `Dockerfile`, `.dockerignore`,
   `k8s/deployment.yaml`, `k8s/service.yaml`, `.github/workflows/build.yml`.
   Runs **once** (`docksentinel init`), refuses to overwrite existing files; a separate
-  `update` command shows a diff / opens a PR instead of overwriting.
-  Templates bake in best practices: non-root user, healthcheck/readiness probe,
-  resource requests/limits, pinned base image, no `:latest`.
+  `update` command shows a diff instead of overwriting.
+  Templates bake in best practices: non-root user, readiness probe, resource
+  requests/limits, pinned base image, no `:latest`.
 - **CI/CD:** GitHub Actions builds on every push, tags the image with the commit SHA,
   pushes to Docker Hub/GHCR, then deploys (`kubectl apply` or Ansible).
-- Files land in the repo root (Dockerfile, workflow) and `k8s/`.
 
 ### Part 2 – Cluster side (installed once per cluster, independent of any repo)
-A **Kubernetes controller** written in Python, running as a Deployment in its own namespace,
-with a ServiceAccount + RBAC (get/list/watch pods, pods/log, events; get/patch deployments;
-list replicasets). It talks only to the Kubernetes API (no Docker socket).
+A **Kubernetes controller** in Python, running as a Deployment in namespace `docksentinel`,
+with a ServiceAccount + least-privilege RBAC. It talks only to the Kubernetes API.
 Apps opt in with label `docksentinel.io/enabled: "true"`.
 
-Runtime loop:
-1. **Watch** pods/events (`kubernetes` Python client `watch`, or `kopf`).
-2. **Collect** for a failing pod: waiting/terminated reason, exit code, restart count,
-   owning Deployment and revision, last 100 log lines (`previous=True` for crashed containers).
-3. **Diagnose** with YAML rules (top-down match) → a cause + plain-English message.
-4. **Decide**: auto-fixable and retries left? (max 3 attempts per Deployment per hour,
-   backoff 10 s / 30 s / 90 s; otherwise report only).
+Runtime loop (continuous — watching never stops):
+1. **Watch** pods.
+2. **Collect** for a failing pod: reason, exit code, restart count, owning Deployment and
+   revision, last 100 log lines.
+3. **Diagnose** with YAML rules (`rules.yaml`, first match wins) → cause + plain-English message.
+4. **Decide**: opted in, safe, retries left? (max 3 actions per Deployment per hour,
+   60 s cooldown; otherwise report only).
 5. **Recover** with a cause-specific action.
-6. **Verify**: all replicas Ready for 60 s. On success, record the revision as "last good".
-7. **Log and alert**: SQLite incidents table, FastAPI dashboard, Telegram/e-mail.
+6. **Verify**: healthy for `--verify-seconds` (default 30). On success, record the revision
+   as "last good". Then **probation** (default 10 min): an early repeat failure marks the
+   recovery `unstable`.
+7. **Log and alert**: SQLite, dashboard, Telegram.
 
-### Diagnosis → action table (MVP)
+### Diagnosis → action table
 | Kubernetes signal | Cause | Action |
 |---|---|---|
-| `OOMKilled`, exit 137 | Memory limit too low | Patch Deployment memory limit ×2 (cap 1 GiB) |
-| Repeated `OOMKilled` after raises | Memory leak | Stop, report "needs code fix" |
-| `CrashLoopBackOff` soon after a new revision | Bad release | Roll back to last good revision |
+| `OOMKilled`, exit 137 | Memory limit too low | Double memory limit (cap 1 GiB) |
+| Repeated `OOMKilled` after 2 raises | Memory leak | Stop, report "needs code fix" |
+| `CrashLoopBackOff` on a new revision | Bad release | Roll back to last good revision |
 | `ImagePullBackOff` / `ErrImagePull` | Bad image tag | Roll back, report the tag |
-| `CreateContainerConfigError` | Missing Secret/ConfigMap | Report only (name the missing object) |
-| Logs contain `ECONNREFUSED` to DB | Dependency down | Restart DB Deployment, wait Ready, restart app |
-| Readiness failing | Unhealthy app | Restart pod, check logs for a cause |
-| `Pending`, insufficient resources | Cluster too small | Report only |
+| `CreateContainerConfigError` | Missing Secret/ConfigMap | Report only (name the object) |
+| Logs contain `ECONNREFUSED` to DB | Dependency down | Report only |
+| anything else | Unknown | Report with logs |
 
-Rollback = patch the Deployment's pod template with the template of the ReplicaSet
-whose `deployment.kubernetes.io/revision` is the last good one (this is what
-`kubectl rollout undo` does; the API has no single undo call). Only roll back to a
-revision that previously passed verification.
-
-**Never auto-fix:** code bugs, missing env/Secrets, bad config. Report the cause and fix steps.
+Rollback = patch the Deployment's pod template with the template of the ReplicaSet of
+the last good revision (what `kubectl rollout undo` does). Only roll back to a verified revision.
+**Never auto-fix:** code bugs, missing env/Secrets, bad config.
 
 ### LLM use
-Not in the core. Rules and templates are deterministic, offline, explainable and easy
-to evaluate. An LLM may be an **optional, advisory** extra later (explaining unmatched
-errors, a fallback Dockerfile that must be validated by building it). It never takes actions.
+Not in the core (rules and templates are deterministic, offline, explainable). An LLM may
+be an optional advisory extra later; it never takes actions.
 
-### Packaging (standalone / plug-in)
-- `docksentinel` CLI (pip package or Docker image): `init`, `update`, `deploy`, `status`.
-- Reusable GitHub Action (`docksentinel-action`) that any repo calls in one workflow step.
-- Controller shipped as `install.yaml` (MVP) and later a Helm chart.
-- Suggested monorepo layout: `controller/`, `cli/`, `action/`, `deploy/`, `k8s-lab/`, `docs/`.
+## Folder layout (target)
+```
+controller/   the Kubernetes controller (docksentinel package, tests, demo, deploy/install.yaml)
+ansible/      k3s install + controller deployment playbooks
+cli/          repo analyzer/generator (docksentinel init) + Jinja2 templates
+eval/         evaluation scripts and results (CSV)
+action/       reusable GitHub Action (later)
+k8s-lab/      Day 1 failure lab and evidence (test fixtures)
+legacy/       old plain-Docker prototype
+```
 
 ## Scope
-**In:** single-service Node.js and Python apps (optional PostgreSQL/Redis), Kubernetes
-(kind/k3d locally, k3s on a cloud VM online), the failure types above, dashboard, alerts,
-evaluation.
-**Out:** multi-service/microservice repos, production-grade multi-cluster setups,
-fixing application code, Docker Swarm.
-**Known limitations to state honestly:** rules cover known failure types only; the
-controller needs cluster-wide read access; it is not a replacement for full observability
-platforms.
+**In:** single-service Node.js and Python apps, Kubernetes (kind locally, k3s via Ansible),
+the failure types above, dashboard, Telegram alerts, evaluation.
+**Out:** multi-service repos, multi-cluster production setups, fixing application code, Docker Swarm.
+**Known limitations:** rules cover known failure types only; needs cluster-wide read access;
+not a replacement for full observability platforms.
 
 ## Tech stack
-Python 3.11+, `kubernetes` Python client (or `kopf`), PyYAML, Jinja2, SQLite, FastAPI +
-Chart.js, Telegram Bot API / SMTP. kind or k3d locally; k3s online; Ansible to set up k3s
-on VMs; GitHub Actions; Docker Hub/GHCR. Lab apps: Node.js 22 LTS (`node:22-alpine`;
-Node 20 is end-of-life), `postgres:16-alpine`.
+Python 3.11+, `kubernetes` client, PyYAML, Jinja2, SQLite, FastAPI + Chart.js, Telegram Bot
+API. kind locally; k3s + Ansible on a Multipass/cloud VM; GitHub Actions. Lab apps:
+Node.js 22 (`node:22-alpine`), `postgres:16-alpine`.
 
-## Local vs online
-- **Local:** kind cluster on the Fedora laptop; controller first run from the laptop
-  (`load_kube_config`), then in-cluster (`load_incluster_config`).
-- **Online:** k3s on 1–2 cloud VMs installed by Ansible; dashboard behind a reverse proxy
-  with basic login; alerts to a Telegram group.
+## Evaluation (for the report and paper)
+Inject 6–8 failure types; compare DockSentinel vs plain Kubernetes. Metrics: mean time to
+recovery, recovery success rate, diagnosis accuracy (target > 85%), stable-after-probation
+rate, controller memory (< 100 MB), idle CPU. Never invent numbers.
 
-## Evaluation (for the report)
-Inject 6–8 failure types; compare DockSentinel against plain Kubernetes behaviour
-(and Docker restart policy). Metrics: mean time to recovery, recovery success rate,
-diagnosis accuracy (target > 85%), controller memory (< 100 MB), idle CPU.
-
-## 5-day MVP plan
-1. **Day 1 – Failure lab:** install kind/kubectl, 2-node cluster `docksentinel`, namespace
-   `lab`; apps `memory-hog` (MODE steady/leak), `bad-release` (v1 works, v2 missing
-   `./routes`), `db-app` (pg, exits after 3 failed checks) + Postgres; `break.sh` /
-   `reset.sh` / `status.sh` / `capture.sh`; evidence saved to `k8s-lab/evidence/<scenario>/`
-   as test fixtures. Scenarios: oom-limit, oom-leak, bad-release, bad-image,
-   missing-secret, db-down. (Detailed instructions: `DAY1_CLAUDE_CODE_INSTRUCTIONS.md`.)
-2. **Day 2 – Watcher + collector:** detect failing pods; build incident records; unit-test
-   against Day 1 evidence fixtures.
-3. **Day 3 – Diagnosis + storage:** `rules.yaml` + matcher; SQLite `incidents` and
-   `good_revisions`; plain-English messages.
-4. **Day 4 – Recovery + verification:** raise memory, rollback, DB restart; 60 s
-   verification; retry limits.
-5. **Day 5 – In-cluster + demo:** controller image, RBAC manifests, Telegram alerts,
-   demo script, measure recovery times.
-
-**After MVP:** analyzer/generator CLI → GitHub Action → FastAPI dashboard → Ansible + k3s
-online → evaluation chapter.
-
-## Status (as of 22 Nov 2026)
-- MVP done on branch `day1-k8s-lab`: controller in `controller/` (21 tests passing)
-  diagnoses and recovers OOM, bad image, bad release; reports missing Secret.
-  Manifest is `controller/deploy/install.yaml`; demo is `controller/demo/demo.sh`.
-- Faculty reviewed it, approved the idea, and asked us to use **Ansible + Kubernetes**.
-- The earlier plain-Docker prototype (`sentinel/`) is kept; do not delete it without asking.
-
-## Phase 2 order (do in this sequence)
-1. **MVP leftovers:** push the branch (the user pushes; Claude only prints commands),
-   test `install.yaml` (controller running inside the kind cluster), test Telegram alerts.
-2. **Ansible playbook:** install k3s on a VM and deploy the DockSentinel controller.
-3. **Repo analyzer/generator CLI** (`docksentinel init`).
-4. **Reusable GitHub Action.**
-5. **FastAPI dashboard.**
-6. **Evaluation vs plain Kubernetes.**
+## Demo commands
+```bash
+source ~/.docksentinel.env
+kubectl config use-context kind-docksentinel
+cd controller && source .venv/bin/activate
+./demo/demo.sh reset && rm -f docksentinel.db
+docksentinel watch -n demo          # terminal 1
+./demo/demo.sh break oom            # terminal 2: also bad-image, crash-release, missing-secret, leak
+docksentinel incidents
+```
