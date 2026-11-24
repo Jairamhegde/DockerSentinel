@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DockSentinel</title>
+<style>
+  body{font-family:system-ui,sans-serif;margin:0;background:#f4f6f8;color:#1c2733}
+  header{background:#12263a;color:#fff;padding:14px 28px;font-size:20px}
+  header a{color:#fff;text-decoration:none}
+  main{max-width:1100px;margin:24px auto;padding:0 20px}
+  .cards{display:flex;gap:16px;flex-wrap:wrap;margin-bottom:20px}
+  .card{background:#fff;border-radius:8px;padding:16px 22px;flex:1;min-width:170px;box-shadow:0 1px 3px #0002}
+  .card b{display:block;font-size:30px;margin-top:4px}
+  .panel{background:#fff;border-radius:8px;padding:18px;box-shadow:0 1px 3px #0002;margin-bottom:20px}
+  table{width:100%;border-collapse:collapse;font-size:14px}
+  th,td{text-align:left;padding:8px 10px;border-bottom:1px solid #e3e8ee}
+  .tag{padding:2px 9px;border-radius:10px;font-size:12px;color:#fff;background:#6b7785}
+  .recovered{background:#1f9d55}.failed{background:#d64545}.unstable{background:#e08a1e}
+  .reported{background:#3b7dd8}.dry_run{background:#8a6bd8}
+  pre{background:#101820;color:#d6e2ee;padding:14px;border-radius:6px;overflow-x:auto;font-size:13px}
+  dt{font-weight:600;margin-top:12px} dd{margin:2px 0 0}
+  a{color:#1d5fb4}
+</style></head>
+<body><header><a href="/">DockSentinel</a> &nbsp;<small>incident dashboard</small></header>
+<main>{% block body %}{% endblock %}</main></body></html>

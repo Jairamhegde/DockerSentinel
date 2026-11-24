@@ -16,7 +16,8 @@ CREATE TABLE IF NOT EXISTS incidents (
     status TEXT, detail TEXT, recovery_seconds REAL,
     finished_at TEXT,             -- when the recovery attempt ended (probation starts here)
     marked_revision INTEGER,      -- revision this recovery marked as good
-    previous_incident_id INTEGER  -- earlier recovery that turned out unstable
+    previous_incident_id INTEGER, -- earlier recovery that turned out unstable
+    logs TEXT, explanation TEXT, fix_hint TEXT
 );
 -- One row per revision that passed verification. 'revoked' = it later failed during
 -- probation, so it must never be used as a rollback target (and never re-learned).
@@ -29,7 +30,8 @@ CREATE TABLE IF NOT EXISTS good_history (
 
 # Columns added after the first release; older database files get them on open.
 NEW_INCIDENT_COLUMNS = {"finished_at": "TEXT", "marked_revision": "INTEGER",
-                        "previous_incident_id": "INTEGER"}
+                        "previous_incident_id": "INTEGER",
+                        "logs": "TEXT", "explanation": "TEXT", "fix_hint": "TEXT"}
 
 
 class Store:
@@ -49,15 +51,35 @@ class Store:
         cur = self.db.execute(
             "INSERT INTO incidents (detected_at, namespace, deployment, pod, container,"
             " signal, rule, cause, action, status, detail, recovery_seconds,"
-            " finished_at, marked_revision, previous_incident_id)"
-            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            " finished_at, marked_revision, previous_incident_id, logs, explanation, fix_hint)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (inc.detected_at.isoformat(), inc.namespace, inc.deployment, inc.pod,
              inc.container, inc.signal, dx.rule, dx.cause, out.action, out.status,
              out.detail, out.recovery_seconds, datetime.now(timezone.utc).isoformat(),
-             out.revision, previous_incident_id),
+             out.revision, previous_incident_id, inc.logs, dx.explanation, dx.fix_hint),
         )
         self.db.commit()
         return int(cur.lastrowid)
+
+    def get(self, incident_id: int) -> sqlite3.Row | None:
+        return self.db.execute("SELECT * FROM incidents WHERE id=?", (incident_id,)).fetchone()
+
+    def stats(self) -> dict:
+        """Numbers for the dashboard cards and chart."""
+        q = self.db.execute
+        total = q("SELECT COUNT(*) FROM incidents").fetchone()[0]
+        # Only incidents where we actually acted count towards the success rate.
+        tried = q("SELECT COUNT(*) FROM incidents WHERE status IN ('recovered','failed','unstable')").fetchone()[0]
+        ok = q("SELECT COUNT(*) FROM incidents WHERE status='recovered'").fetchone()[0]
+        mean = q("SELECT AVG(recovery_seconds) FROM incidents WHERE status='recovered'"
+                 " AND recovery_seconds IS NOT NULL").fetchone()[0]
+        by_cause = [dict(r) for r in q(
+            "SELECT rule, COUNT(*) AS n FROM incidents GROUP BY rule ORDER BY n DESC")]
+        return {"total": total, "tried": tried, "recovered": ok,
+                "unstable": q("SELECT COUNT(*) FROM incidents WHERE status='unstable'").fetchone()[0],
+                "success_rate": round(100 * ok / tried) if tried else None,
+                "mean_recovery": round(mean, 1) if mean is not None else None,
+                "by_cause": by_cause}
 
     def actions_since(self, namespace: str, deployment: str, minutes: int = 60,
                       action: str | None = None) -> int:

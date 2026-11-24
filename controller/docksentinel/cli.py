@@ -3,6 +3,7 @@
   docksentinel watch -n demo            watch a namespace and self-heal
   docksentinel watch -n demo --dry-run  diagnose only, never change anything
   docksentinel incidents                show incident history
+  docksentinel dashboard                web dashboard on http://127.0.0.1:8080
   docksentinel diagnose pod.json        diagnose a saved `kubectl get pod -o json`
 """
 from __future__ import annotations
@@ -59,6 +60,19 @@ def cmd_incidents(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_dashboard(args: argparse.Namespace) -> int:
+    try:
+        import uvicorn
+
+        from .dashboard.app import create_app
+    except ImportError:
+        print("The dashboard needs extra packages:  pip install 'docksentinel[dashboard]'")
+        return 1
+    print(f"Dashboard on http://{args.host}:{args.port}  (reading {args.db})")
+    uvicorn.run(create_app(args.db), host=args.host, port=args.port, log_level="warning")
+    return 0
+
+
 def cmd_diagnose(args: argparse.Namespace) -> int:
     with open(args.pod_json, encoding="utf-8") as fh:
         pod = json.load(fh)
@@ -101,6 +115,11 @@ def main(argv: list[str] | None = None) -> int:
     i = sub.add_parser("incidents", help="show recorded incidents")
     i.add_argument("--limit", type=int, default=20)
     i.set_defaults(func=cmd_incidents)
+
+    dash = sub.add_parser("dashboard", help="web page with incident history and stats")
+    dash.add_argument("--host", default="127.0.0.1")
+    dash.add_argument("--port", type=int, default=8080)
+    dash.set_defaults(func=cmd_dashboard)
 
     d = sub.add_parser("diagnose", help="diagnose a saved `kubectl get pod -o json` file")
     d.add_argument("pod_json")
