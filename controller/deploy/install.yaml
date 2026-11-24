@@ -1,7 +1,7 @@
 # Installs the DockSentinel controller inside a cluster (watches all namespaces,
 # acts only on Deployments labelled docksentinel.io/enabled=true).
-#   docker build -t docksentinel:0.1.0 .
-#   kind load docker-image docksentinel:0.1.0 --name docksentinel
+#   docker build -t docksentinel:0.2.0 .
+#   kind load docker-image docksentinel:0.2.0 --name docksentinel
 #   kubectl apply -f deploy/install.yaml
 #   kubectl -n docksentinel logs -f deploy/docksentinel
 apiVersion: v1
@@ -58,7 +58,7 @@ spec:
       serviceAccountName: docksentinel
       containers:
         - name: controller
-          image: docksentinel:0.1.0
+          image: docksentinel:0.2.0
           imagePullPolicy: IfNotPresent
           # Optional Telegram alerts. Create the Secret first (see README); if it
           # does not exist the controller still starts and alerts stay console-only.

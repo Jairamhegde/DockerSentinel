@@ -74,3 +74,15 @@ Telegram alerts (optional): `export TELEGRAM_BOT_TOKEN=... TELEGRAM_CHAT_ID=...`
 In the cluster, create the Secret before applying `install.yaml`:
 `kubectl -n docksentinel create secret generic docksentinel-telegram --from-literal=token=... --from-literal=chat_id=...`
 (the namespace must exist first: `kubectl create namespace docksentinel`).
+
+## Run inside the cluster (Day 5 setup)
+
+```bash
+docker build -t docksentinel:0.2.0 .
+kind load docker-image docksentinel:0.2.0 --name docksentinel   # kind cannot see local images otherwise
+kubectl apply -f deploy/install.yaml
+kubectl -n docksentinel logs -f deploy/docksentinel
+```
+
+Verified live: with the controller running as a pod (`--in-cluster`), `./demo/demo.sh break oom`
+is fixed by raising memory, and `break bad-image` is fixed by a rollback to the last good revision.
