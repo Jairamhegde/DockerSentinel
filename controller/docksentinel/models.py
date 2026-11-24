@@ -61,3 +61,4 @@ class Outcome:
     status: str        # recovered | failed | reported | skipped | dry_run
     detail: str
     recovery_seconds: float | None = None
+    revision: int | None = None   # revision marked good by this recovery

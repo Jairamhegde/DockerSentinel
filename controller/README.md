@@ -18,7 +18,12 @@ watch pods ─▶ collect ─▶ diagnose (rules.yaml) ─▶ decide ─▶ act 
 | Database down | logs show `ECONNREFUSED` | Reports the unreachable dependency |
 
 Safety: opt-in label, 3 actions per Deployment per hour, rollback only to a revision
-that stayed healthy, 30 s verification after every action, `--dry-run` mode.
+that stayed healthy, 30 s verification after every action (`--verify-seconds`), `--dry-run` mode.
+
+**Probation:** a recovery is only trusted if the app stays up afterwards. If the same
+Deployment fails again within `--probation-minutes` (default 10), the earlier recovery is
+marked `unstable`, the new incident is linked to it, and that revision is never used as a
+rollback target.
 
 ## Run the demo (about 10 minutes, Ubuntu + Docker + kind + kubectl)
 

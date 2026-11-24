@@ -19,6 +19,7 @@ class Settings:
     dry_run: bool = False
     all_deployments: bool = False   # ignore the opt-in label
     verify_seconds: int = 30         # how long a fix must stay healthy
+    probation_minutes: int = 10      # a repeat failure this soon = recovery was unstable
     rollout_timeout: int = 120       # max wait for a rollout to finish
     max_actions_per_hour: int = 3    # retry limit per Deployment
     max_memory_raises: int = 2       # more OOMs after this = likely a leak
@@ -58,7 +59,8 @@ class Engine:
             ns, name = dep["metadata"]["namespace"], dep["metadata"]["name"]
             rev = actions.deployment_revision(dep)
             key = (ns, name, rev)
-            if rev is None or not actions.is_fully_healthy(dep):
+            if rev is None or self.store.is_revoked(ns, name, rev) \
+                    or not actions.is_fully_healthy(dep):
                 self._healthy_since = {k: v for k, v in self._healthy_since.items()
                                        if k[:2] != (ns, name)}
                 continue
@@ -85,6 +87,10 @@ class Engine:
             return None
         inc.logs = self.kube.logs(ns, inc.pod, inc.container)
 
+        # Probation: did we "fix" this Deployment a few minutes ago and it broke again?
+        # Do this before reading the last good revision, because it may revoke one.
+        previous_id = self._check_probation(ns, dep_name)
+
         good = self.store.good_revision(ns, dep_name)
         new_revision = good is not None and rev is not None and rev > good
         dx = diagnose(inc, self.rules, new_revision=new_revision)
@@ -94,13 +100,32 @@ class Engine:
             return None
 
         out = self._act(inc, dx, dep, good)
-        self.store.record(inc, dx, out)
+        if previous_id is not None:
+            out.detail += (f" (Earlier recovery #{previous_id} was UNSTABLE: this Deployment "
+                           f"failed again within {self.s.probation_minutes} min of it.)")
+        self.store.record(inc, dx, out, previous_incident_id=previous_id)
         self.alerter.send(inc, dx, out)
         if out.status == "reported":
             self._hush(report_key, self.s.report_cooldown_seconds)
         else:
             self._hush((ns, dep_name), self.s.cooldown_seconds)
         return out
+
+    def _check_probation(self, ns: str, name: str) -> int | None:
+        """If a recent recovery has just failed again, mark it unstable.
+
+        Returns the id of that earlier incident, or None. The revision it marked as
+        "good" is revoked so that we never roll back to it later.
+        """
+        prev = self.store.recovered_in_probation(ns, name, self.s.probation_minutes)
+        if prev is None:
+            return None
+        self.store.mark_unstable(prev["id"])
+        if prev["marked_revision"] is not None:
+            self.store.revoke_good(ns, name, prev["marked_revision"])
+        self.alerter.info(f"{ns}/{name}: recovery #{prev['id']} was unstable "
+                          "(failed again during probation)")
+        return int(prev["id"])
 
     # ------------------------------------------------------------------ act
     def _act(self, inc: Incident, dx: Diagnosis, dep: dict, good: int | None) -> Outcome:
@@ -185,7 +210,8 @@ class Engine:
                     took = healthy_since - start
                     return Outcome(action, "recovered",
                                    f"{detail}; healthy for {self.s.verify_seconds}s "
-                                   f"(revision {rev} marked good)", recovery_seconds=took)
+                                   f"(revision {rev} marked good)", recovery_seconds=took,
+                                   revision=rev)
             else:
                 healthy_since = None
                 if self.clock() - start >= 20 and self._new_pods_failing(ns, name, dep):
