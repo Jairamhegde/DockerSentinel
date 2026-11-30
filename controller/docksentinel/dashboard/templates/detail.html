@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block body %}
+<p><a href="/">&larr; all incidents</a></p>
+<div class="panel">
+  <h2 style="margin-top:0">Incident #{{ i.id }} &nbsp;<span class="tag {{ i.status }}">{{ i.status }}</span></h2>
+  <dl>
+    <dt>Where</dt><dd>{{ i.namespace }}/{{ i.deployment }} (pod {{ i.pod }}, container {{ i.container }})</dd>
+    <dt>When (UTC)</dt><dd>{{ i.detected_at[:19] }}</dd>
+    <dt>Kubernetes said</dt><dd>{{ i.signal }}</dd>
+    <dt>Root cause</dt><dd>{{ i.cause }}</dd>
+    <dt>Why we think so</dt><dd>{{ i.explanation or '–' }}</dd>
+    <dt>Action taken</dt><dd>{{ i.action }} &mdash; {{ i.detail }}</dd>
+    {% if i.recovery_seconds %}<dt>Recovery time</dt><dd>{{ '%.0f' % i.recovery_seconds }} s</dd>{% endif %}
+    {% if i.previous_incident_id %}<dt>Follows</dt>
+      <dd>This is a repeat failure: earlier recovery <a href="/incidents/{{ i.previous_incident_id }}">#{{ i.previous_incident_id }}</a> was unstable.</dd>{% endif %}
+    <dt>How a human can fix it</dt><dd>{{ i.fix_hint or '–' }}</dd>
+  </dl>
+  <h3>Last log lines</h3>
+  <pre>{{ i.logs or '(no logs captured)' }}</pre>
+</div>
+{% endblock %}

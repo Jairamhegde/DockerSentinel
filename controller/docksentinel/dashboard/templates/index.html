@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% block body %}
+<div class="cards">
+  <div class="card">Total incidents<b>{{ stats.total }}</b></div>
+  <div class="card">Recovery success rate<b>{{ stats.success_rate ~ '%' if stats.success_rate is not none else '–' }}</b>
+    <small>{{ stats.recovered }} of {{ stats.tried }} auto-fix attempts</small></div>
+  <div class="card">Mean recovery time<b>{{ stats.mean_recovery ~ ' s' if stats.mean_recovery is not none else '–' }}</b></div>
+  <div class="card">Unstable recoveries<b>{{ stats.unstable }}</b></div>
+</div>
+
+<div class="panel"><h3 style="margin-top:0">Incidents by cause</h3>
+  <div style="max-width:620px"><canvas id="causes" height="110"></canvas></div></div>
+
+<div class="panel"><h3 style="margin-top:0">Recent incidents</h3>
+{% if incidents %}
+<table>
+  <tr><th>#</th><th>Time (UTC)</th><th>Deployment</th><th>Cause</th><th>Action</th><th>Status</th><th>Recovery</th></tr>
+  {% for i in incidents %}
+  <tr>
+    <td><a href="/incidents/{{ i.id }}">{{ i.id }}</a></td>
+    <td>{{ i.detected_at[:19] }}</td>
+    <td>{{ i.namespace }}/{{ i.deployment }}</td>
+    <td>{{ i.rule }}</td>
+    <td>{{ i.action }}</td>
+    <td><span class="tag {{ i.status }}">{{ i.status }}</span>
+      {% if i.previous_incident_id %}<small>after #{{ i.previous_incident_id }}</small>{% endif %}</td>
+    <td>{{ '%.0f s' % i.recovery_seconds if i.recovery_seconds else '–' }}</td>
+  </tr>
+  {% endfor %}
+</table>
+{% else %}<p>No incidents recorded yet. Break a demo app and refresh.</p>{% endif %}
+</div>
+
+<script src="/static/chart.umd.min.js"></script>
+<script>
+  const causes = {{ stats.by_cause | tojson }};
+  new Chart(document.getElementById('causes'), {
+    type: 'bar',
+    data: {labels: causes.map(c => c.rule),
+           datasets: [{label: 'incidents', data: causes.map(c => c.n), backgroundColor: '#3b7dd8'}]},
+    options: {plugins: {legend: {display: false}}, scales: {y: {beginAtZero: true, ticks: {precision: 0}}}}
+  });
+</script>
+{% endblock %}
