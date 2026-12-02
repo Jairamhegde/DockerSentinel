@@ -25,6 +25,7 @@ runs the playbooks in a background thread and sends the notifications:
     cannot recover       a human has to fix it
 """
 
+import os
 import queue
 import threading
 from datetime import datetime, timedelta
@@ -36,8 +37,18 @@ MAX_ATTEMPTS = 3
 MAX_MEMORY_RAISES = 2
 MEMORY_FACTOR = 1.5
 RECOVERED_AFTER = 15
-INCIDENT_WINDOW = timedelta(minutes=10)
+# A failure within this time of the previous one belongs to the same incident
+# ("failed again", attempts keep counting). Later failures start a new incident.
+# SENTINEL_INCIDENT_MINUTES shortens it, e.g. for a live demo.
+INCIDENT_WINDOW = timedelta(minutes=float(os.environ.get("SENTINEL_INCIDENT_MINUTES") or 10))
 MUTE_AFTER_GIVE_UP = timedelta(minutes=30)
+
+# Crash threshold: a container that crashes more than CRASH_THRESHOLD times
+# within CRASH_PERIOD is not repaired any more - the owner is told at once.
+# This catches apps that crash again and again over a longer time, where each
+# crash on its own looks like a new, separate incident.
+CRASH_THRESHOLD = int(os.environ.get("SENTINEL_CRASH_THRESHOLD") or 5)
+CRASH_PERIOD = timedelta(minutes=float(os.environ.get("SENTINEL_CRASH_PERIOD_MINUTES") or 60))
 
 AUTO_RESTART_POLICIES = ("always", "unless-stopped", "on-failure")
 
@@ -59,6 +70,24 @@ PERMANENT_EXIT_CODES = (126, 127, 139)
 # Changes the user made to the container settings. Rolling back the image
 # does not undo these, and Sentinel cannot guess the right value.
 SETTING_PREFIXES = ("env.", "mount.", "port.", "network.", "limit.cpus")
+
+
+def recent_crashes(crash_times, now, period=None):
+    """
+    The crash times that fall inside the period ending now (pure logic).
+    """
+    period = CRASH_PERIOD if period is None else period
+    return [time for time in crash_times if now - time <= period]
+
+
+def over_threshold(crash_times, now, threshold=None, period=None):
+    threshold = CRASH_THRESHOLD if threshold is None else threshold
+    return len(recent_crashes(crash_times, now, period)) > threshold
+
+
+def minutes_text(delta):
+    minutes = delta.total_seconds() / 60
+    return str(int(minutes)) if minutes == int(minutes) else str(round(minutes, 1))
 
 
 def plan(action, reason, **extra):
@@ -205,6 +234,7 @@ class RecoveryManager:
         self.printer = printer
         self.enabled = enabled
         self.incidents = {}
+        self.crash_times = {}      # container name -> times it failed (within CRASH_PERIOD)
         self.lock = threading.Lock()
         self.jobs = queue.Queue()
         self.client = None
@@ -274,11 +304,25 @@ class RecoveryManager:
         incident.last_failure = now
         incident.waiting = False
 
+        with self.lock:
+            times = recent_crashes(self.crash_times.get(name, []) + [now], now)
+            self.crash_times[name] = times
+
         if incident.gave_up_at is not None and now - incident.gave_up_at < MUTE_AFTER_GIVE_UP:
             self.printer("[recovery] " + name + " failed again; already reported as needing a human.")
             return
 
         cause_lines = describe_findings(findings)
+
+        if over_threshold(times, now):
+            self.printer("[recovery] " + name + " crashed " + str(len(times)) + " times in " +
+                         minutes_text(CRASH_PERIOD) + " min - over the threshold, stopping auto-recovery.")
+            self.give_up(incident, trigger,
+                         "It crashed " + str(len(times)) + " times in the last " + minutes_text(CRASH_PERIOD) +
+                         " minutes (threshold: " + str(CRASH_THRESHOLD) + "). Repairing it again and again "
+                         "only hides the problem, so auto-recovery is paused for this container.",
+                         cause_lines, findings, headline=name + " is crashing too often")
+            return
         attempt = len(incident.tried) + 1
 
         container = self.read_container(evidence["id"], name)
@@ -343,7 +387,7 @@ class RecoveryManager:
         self.give_up(incident, trigger, "The Ansible playbook '" + action + "' failed: " +
                      last_line(output), cause_lines, findings, "failed_again", name + " recovery failed")
 
-    def give_up(self, incident, trigger, reason, cause_lines, findings, kind=None, title=None):
+    def give_up(self, incident, trigger, reason, cause_lines, findings, kind=None, title=None, headline=None):
         incident.gave_up_at = datetime.now()
         incident.waiting = False
         fix = ""
@@ -352,7 +396,7 @@ class RecoveryManager:
         tried = ""
         if incident.tried:
             tried = "Already tried: " + ", ".join(label(a) for a in incident.tried) + "."
-        self.notify(incident.name, "cannot_recover", incident.name + " cannot be recovered automatically",
+        self.notify(incident.name, "cannot_recover", headline or incident.name + " cannot be recovered automatically",
                              ["Problem: " + trigger] + cause_lines + ["Why: " + reason, tried, fix,
                                                                       "A human needs to fix this."])
 

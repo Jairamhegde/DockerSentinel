@@ -17,6 +17,8 @@ snapshot of the same app.
 
 from datetime import datetime
 
+import re
+
 import docker
 
 from sentinel import changes
@@ -58,9 +60,19 @@ def record_running_containers(client):
     When Sentinel starts, containers that are already running have no
     snapshot yet. Save them as candidates so they can become "good".
     """
-    containers = client.containers.list()
+    # Only a head start for "what changed": if Docker is slow or a container
+    # disappears meanwhile, carry on - watching matters more.
+    try:
+        containers = client.containers.list(ignore_removed=True)
+    except Exception as error:
+        print("[tracker] could not list running containers at start (" + type(error).__name__ +
+              "); they will be tracked from their next start.")
+        return
     for container in containers:
-        record_start(client, container.id)
+        try:
+            record_start(client, container.id)
+        except Exception as error:
+            print("[tracker] skipped " + container.name + " at start (" + type(error).__name__ + ").")
 
 
 def is_running_well(state):
@@ -102,8 +114,33 @@ def promote_candidates(client):
 
         if is_running_well(state):
             store.mark_snapshot(container_id, "good")
+            keep_good_image(client, candidate["app_key"], container.attrs["Image"])
         elif not state["Running"]:
             record_exit(container_id, state["ExitCode"])
+
+
+GOOD_IMAGE_REPOSITORY = "sentinel-good"
+
+
+def good_image_tag(app_key):
+    """
+    "name:demo-app" -> "name-demo-app" (Docker tags allow only [A-Za-z0-9_.-]).
+    """
+    tag = re.sub(r"[^A-Za-z0-9_.-]", "-", app_key).strip(".-")[:128]
+    return tag or "app"
+
+
+def keep_good_image(client, app_key, image_id):
+    """
+    Tag the image of a good run as sentinel-good:<app>, so it can still be
+    rolled back to after the user rebuilds the same tag. Without this, Docker
+    (with the containerd image store) deletes the old untagged image at once.
+    The tag moves to the newest good image, so only one copy per app is kept.
+    """
+    try:
+        client.images.get(image_id).tag(GOOD_IMAGE_REPOSITORY, good_image_tag(app_key))
+    except Exception as error:
+        print("[tracker] could not keep the good image of " + app_key + " (" + type(error).__name__ + ").")
 
 
 def find_changes(evidence):

@@ -47,7 +47,7 @@ def connect_to_docker():
     Connect to Docker, or exit with a clear message instead of a traceback.
     """
     try:
-        client = docker.from_env()
+        client = docker.from_env(timeout=120)  # Docker can be slow right after it starts
         client.ping()
     except docker.errors.DockerException as error:
         print("Could not connect to Docker.")
@@ -334,6 +334,10 @@ def main():
     commands.add_parser("demo", help="see what Sentinel does, with a fake app (about 10 seconds)")
     commands.add_parser("notify-test", help="check the Telegram setup and send a test message")
 
+    web_parser = commands.add_parser("web", help="sign-up page where people enter their email/Telegram for alerts")
+    web_parser.add_argument("--host", default="127.0.0.1", help="use 0.0.0.0 to let other devices open it")
+    web_parser.add_argument("--port", type=int, default=8080)
+
     users_parser = commands.add_parser("users", help="manage who receives Telegram alerts")
     users_commands = users_parser.add_subparsers(dest="users_command", required=True)
     add_parser = users_commands.add_parser("add", help="allow a phone number to register for alerts")
@@ -351,6 +355,9 @@ def main():
             run_check()
         elif arguments.command == "notify-test":
             run_notify_test()
+        elif arguments.command == "web":
+            from sentinel import web
+            web.run_web(arguments.host, arguments.port)
         elif arguments.command == "users":
             run_users(arguments)
         elif arguments.command == "watch":

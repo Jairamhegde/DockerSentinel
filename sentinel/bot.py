@@ -27,7 +27,7 @@ import time
 from datetime import datetime, timedelta
 
 from sentinel import notifier as telegram
-from sentinel import users
+from sentinel import subscribers, users
 
 
 POLL_SECONDS = 25
@@ -221,8 +221,22 @@ class Bot:
         args = words[1:]
         user = users.find_by_chat(chat_id)
 
+        if command == "/start" and args and args[0].startswith(subscribers.TOKEN_PREFIX):
+            self.handle_subscriber_start(chat_id, args[0])
+            return
+
         if command == "/start":
+            if user is None and subscribers.find_by_chat(chat_id) is not None:
+                subscribers.link_chat(subscribers.find_by_chat(chat_id)["token"], chat_id)
+                self.reply(chat_id, "✅ You are subscribed, " + subscribers.find_by_chat(chat_id)["name"] +
+                           ". Alerts come to this chat. Send /stop to turn them off.", REMOVE_KEYBOARD)
+                return
             self.handle_start(chat_id, user)
+            return
+
+        if user is None and command == "/stop" and subscribers.find_by_chat(chat_id) is not None:
+            subscribers.unsubscribe_chat(chat_id)
+            self.reply(chat_id, "Alerts are off. Send /start to turn them back on.")
             return
 
         if user is None:
@@ -249,6 +263,15 @@ class Bot:
             self.reply(chat_id, "Unknown command.\n\n" + HELP)
         else:
             handler()
+
+    def handle_subscriber_start(self, chat_id, token):
+        person = subscribers.link_chat(token, chat_id)
+        if person is None:
+            self.reply(chat_id, "That sign-up link is not valid. Please sign up again on the web page.")
+            return
+        self.reply(chat_id, "✅ Done, " + person["name"] + ". You will now get DockerSentinel alerts here"
+                   + (" and at " + person["email"] if mailer_on() else "") + ".\n\nSend /stop to turn them off.")
+        self.printer("[bot] subscriber " + person["name"] + " linked Telegram.")
 
     def handle_start(self, chat_id, user):
         if user is None:
@@ -287,6 +310,14 @@ class Bot:
             telegram_name += " (@" + sender["username"] + ")"
 
         user = users.register(phone, chat_id, telegram_name.strip())
+
+        if user is None and subscribers.find_by_chat(chat_id) is not None:
+            # Signed up on the web page: no phone registration needed.
+            person = subscribers.find_by_chat(chat_id)
+            self.reply(chat_id, "✅ You are already subscribed, " + person["name"] +
+                       " (signed up on the web page). Alerts come to this chat.\n\nSend /stop to turn them off.",
+                       REMOVE_KEYBOARD)
+            return
 
         if user is None:
             self.reply(chat_id,
@@ -374,6 +405,11 @@ class Bot:
         except telegram.TelegramError:
             pass  # "message is not modified" when nothing changed
         self.api("answerCallbackQuery", {"callback_query_id": query["id"], "text": "Saved"})
+
+
+def mailer_on():
+    from sentinel import mailer
+    return mailer.is_configured()
 
 
 def bot_username():

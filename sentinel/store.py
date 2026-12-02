@@ -221,7 +221,7 @@ def list_candidates():
     connection = connect()
 
     rows = connection.execute(
-        "SELECT container_id, taken_at FROM snapshots WHERE status = 'candidate'"
+        "SELECT container_id, app_key, taken_at FROM snapshots WHERE status = 'candidate'"
     ).fetchall()
 
     candidates = []

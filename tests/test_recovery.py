@@ -217,5 +217,38 @@ class DockerTimeTests(unittest.TestCase):
         self.assertIsNone(recovery.parse_docker_time("0001-01-01T00:00:00Z"))
 
 
+class CrashThresholdTests(unittest.TestCase):
+    def test_only_crashes_inside_the_period_count(self):
+        now = datetime(2026, 12, 1, 12, 0)
+        times = [now - timedelta(minutes=m) for m in (90, 50, 10, 1)]
+        self.assertEqual(len(recovery.recent_crashes(times, now, timedelta(minutes=60))), 3)
+
+    def test_over_threshold(self):
+        now = datetime(2026, 12, 1, 12, 0)
+        times = [now - timedelta(minutes=m) for m in range(6)]
+        self.assertTrue(recovery.over_threshold(times, now, threshold=5, period=timedelta(minutes=60)))
+        self.assertFalse(recovery.over_threshold(times[:5], now, threshold=5, period=timedelta(minutes=60)))
+
+    def test_manager_alerts_owner_and_stops_repairing(self):
+        sent = []
+
+        class FakeNotifier:
+            def notify(self, kind, title, lines, container=None):
+                sent.append((kind, title, lines))
+
+        manager = recovery.RecoveryManager(FakeNotifier(), printer=lambda *_: None)
+        manager.read_container = lambda *_: self.fail("must not try to repair")
+        now = datetime.now()
+        manager.crash_times["web"] = [now - timedelta(minutes=m) for m in (40, 30, 20, 15, 12)]
+        evidence = {"name": "web", "id": "abc", "exit_code": 1, "logs": "", "error": ""}
+        manager.handle("crashed", evidence, [{"cause": "x", "fix": "y", "command": ""}])
+
+        self.assertEqual(len(sent), 1)
+        kind, title, lines = sent[0]
+        self.assertEqual(kind, "cannot_recover")
+        self.assertEqual(title, "web is crashing too often")
+        self.assertTrue(any("6 times in the last 60 minutes" in line for line in lines))
+
+
 if __name__ == "__main__":
     unittest.main()

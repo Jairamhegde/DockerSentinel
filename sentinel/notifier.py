@@ -24,7 +24,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from sentinel import users
+from sentinel import mailer, subscribers, users
 
 
 API_URL = "https://api.telegram.org/bot"
@@ -118,11 +118,14 @@ class Notifier:
     registered user who wants it.
     """
 
-    def __init__(self, printer=print, find_recipients=users.recipients):
+    def __init__(self, printer=print, find_recipients=users.recipients, find_subscribers=subscribers.active):
         self.printer = printer
         self.find_recipients = find_recipients
+        self.find_subscribers = find_subscribers
         self.enabled = is_configured()
         self.outbox = queue.Queue()
+        self.mailbox = queue.Queue()
+        threading.Thread(target=self.mail_loop, daemon=True).start()
         self.last_error_at = 0
         if self.enabled:
             threading.Thread(target=self.send_loop, daemon=True).start()
@@ -148,6 +151,43 @@ class Notifier:
 
         for user in recipients:
             self.outbox.put((user["chat_id"], text, 0))
+
+        if kind not in users.SYSTEM_KINDS:
+            self.notify_subscribers(title, text, {user["chat_id"] for user in recipients})
+
+    def notify_subscribers(self, title, text, already_sent):
+        """People who signed up on the web page: email and/or Telegram."""
+        email_on = mailer.is_configured()
+        if not (self.enabled or email_on):
+            return
+        try:
+            people = self.find_subscribers()
+        except Exception as error:
+            self.printer("[notify] could not read the subscribers: " + str(error))
+            return
+
+        names = []
+        for person in people:
+            sent = False
+            if email_on:
+                self.mailbox.put((person["email"], "DockerSentinel: " + title, text))
+                sent = True
+            if (self.enabled and person["want_telegram"] and person["chat_id"]
+                    and person["chat_id"] not in already_sent):
+                self.outbox.put((person["chat_id"], text, 0))
+                sent = True
+            if sent:
+                names.append(person["name"])
+        if names:
+            self.printer("         -> subscribers: " + ", ".join(names))
+
+    def mail_loop(self):
+        while True:
+            address, subject, body = self.mailbox.get()
+            try:
+                mailer.send_email(address, subject, body)
+            except Exception as error:
+                self.printer("[notify] email to " + address + " failed: " + str(error))
 
     def send_loop(self):
         while True:
