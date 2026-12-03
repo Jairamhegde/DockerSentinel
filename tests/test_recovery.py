@@ -13,6 +13,9 @@ from datetime import datetime, timedelta
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
+# Tests must never post to a real webhook that is set in the developer's shell.
+os.environ.pop("WEBHOOK_URL", None)
+
 from sentinel import automation, memory, notifier, recovery  # noqa: E402
 
 MB = 1024 * 1024
@@ -248,6 +251,136 @@ class CrashThresholdTests(unittest.TestCase):
         self.assertEqual(kind, "cannot_recover")
         self.assertEqual(title, "web is crashing too often")
         self.assertTrue(any("6 times in the last 60 minutes" in line for line in lines))
+
+
+
+class PullRetryDecisionTests(unittest.TestCase):
+    """The retry_pull action: temporary image download failures."""
+
+    NETWORK = ('failed to resolve reference "docker.io/library/nginx:1.25": failed to do request: '
+               'Head "https://registry-1.docker.io/v2/library/nginx/manifests/1.25": dial tcp: lookup '
+               'registry-1.docker.io: no such host')
+    RATE_LIMIT = "toomanyrequests: You have reached your pull rate limit."
+    NOT_FOUND = ("pull access denied for myorg/app, repository does not exist or may require 'docker login'")
+
+    def decide(self, trigger="failed to start", tried=(), **overrides):
+        base = {"status": "created", "exit_code": 0, "image": "nginx:1.25", "error": self.NETWORK}
+        base.update(overrides)
+
+        return recovery.decide(trigger, evidence(**base), [], container(), None, list(tried))
+
+    def test_network_error_retries_the_pull(self):
+        result = self.decide()
+
+        self.assertEqual(result["action"], "retry_pull")
+        self.assertIn("could not be reached", result["reason"])
+        self.assertIn("nginx:1.25", result["reason"])
+
+    def test_rate_limit_retries_the_pull(self):
+        result = self.decide(error=self.RATE_LIMIT)
+
+        self.assertEqual(result["action"], "retry_pull")
+        self.assertIn("rate limit", result["reason"])
+
+    def test_works_when_the_message_is_in_the_logs(self):
+        result = self.decide(trigger="crashed", error="", logs=self.NETWORK, status="exited", exit_code=1)
+
+        self.assertEqual(result["action"], "retry_pull")
+
+    def test_gives_up_after_the_retry_limit(self):
+        result = self.decide(tried=["retry_pull"] * recovery.MAX_PULL_RETRIES)
+
+        self.assertEqual(result["action"], "give_up")
+        self.assertIn("did not help", result["reason"])
+
+    def test_one_earlier_retry_is_still_allowed(self):
+        self.assertEqual(self.decide(tried=["retry_pull"])["action"], "retry_pull")
+
+    def test_a_pull_of_a_different_image_is_not_retried(self):
+        # The log is about "nginx", but this container runs "myapp:1.0": pulling nginx would not fix it.
+        result = self.decide(image="myapp:1.0")
+
+        self.assertEqual(result["action"], "give_up")
+        self.assertIn("not for this container", result["reason"])
+
+    def test_different_spellings_of_the_same_image_match(self):
+        # The log says docker.io/library/nginx:1.25, the container says nginx:1.25.
+        self.assertEqual(self.decide(image="library/nginx:1.25")["action"], "retry_pull")
+
+    def test_image_started_from_an_id_cannot_be_pulled(self):
+        result = self.decide(image="sha256:abcdef")
+
+        self.assertEqual(result["action"], "give_up")
+        self.assertIn("no image name", result["reason"])
+
+    def test_wrong_name_or_login_is_never_retried(self):
+        # These need a human; a retry cannot fix a wrong name or a missing login.
+        result = self.decide(error=self.NOT_FOUND)
+
+        self.assertEqual(result["action"], "give_up")
+
+    def test_ordinary_connection_refused_is_still_a_normal_restart(self):
+        # No pull wording, so this is an app that cannot reach its database, not an image problem.
+        result = self.decide(trigger="crashed", error="", logs="connection refused", status="exited", exit_code=1)
+
+        self.assertEqual(result["action"], "restart")
+
+    def test_action_has_a_readable_label(self):
+        self.assertEqual(recovery.label("retry_pull"), "pull the image again")
+
+
+class NormalizeImageTests(unittest.TestCase):
+
+    def test_equivalent_names_become_equal(self):
+        names = ["nginx", "nginx:latest", "library/nginx", "docker.io/library/nginx:latest", "NGINX"]
+
+        for name in names:
+            self.assertEqual(recovery.normalize_image(name), "nginx:latest", name)
+
+    def test_tags_and_registries_are_kept(self):
+        self.assertEqual(recovery.normalize_image("myorg/app:2"), "myorg/app:2")
+        self.assertEqual(recovery.normalize_image("ghcr.io/team/app"), "ghcr.io/team/app:latest")
+
+    def test_registry_port_is_not_mistaken_for_a_tag(self):
+        self.assertEqual(recovery.normalize_image("localhost:5000/app"), "localhost:5000/app:latest")
+        self.assertEqual(recovery.normalize_image("localhost:5000/app:3"), "localhost:5000/app:3")
+
+    def test_digest_is_ignored(self):
+        self.assertEqual(recovery.normalize_image("nginx@sha256:abc"), "nginx:latest")
+
+    def test_different_images_are_not_the_same(self):
+        self.assertFalse(recovery.same_image("nginx:1.25", "nginx:1.24"))
+        self.assertFalse(recovery.same_image("nginx", "redis"))
+
+    def test_empty_names_never_match(self):
+        self.assertFalse(recovery.same_image("", ""))
+        self.assertFalse(recovery.same_image(None, "nginx"))
+        self.assertEqual(recovery.normalize_image(None), "")
+
+
+class PullRetryVarsTests(unittest.TestCase):
+
+    def test_variables_use_the_container_image_name(self):
+        attrs = {"Name": "/web", "Image": "sha256:abc", "Config": {"Image": "myapp:1.0"}}
+        result = automation.pull_retry_vars(attrs)
+
+        self.assertEqual(result, {"container_name": "web", "container_image": "sha256:abc",
+                                  "image_reference": "myapp:1.0"})
+
+    def test_container_started_from_an_id_is_refused(self):
+        for image in ("sha256:abc", "", None):
+            attrs = {"Name": "/web", "Image": "sha256:abc", "Config": {"Image": image}}
+
+            with self.assertRaises(ValueError, msg=repr(image)):
+                automation.pull_retry_vars(attrs)
+
+    def test_missing_config_does_not_crash(self):
+        with self.assertRaises(ValueError):
+            automation.pull_retry_vars({"Name": "/web", "Image": "sha256:abc"})
+
+    def test_playbook_is_registered_and_file_exists(self):
+        self.assertEqual(automation.PLAYBOOKS["retry_pull"], "pull_retry.yml")
+        self.assertTrue(os.path.exists(os.path.join(automation.PLAYBOOK_DIR, "pull_retry.yml")))
 
 
 if __name__ == "__main__":

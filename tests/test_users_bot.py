@@ -13,6 +13,9 @@ from datetime import datetime, timedelta
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
+# Tests must never post to a real webhook that is set in the developer's shell.
+os.environ.pop("WEBHOOK_URL", None)
+
 from sentinel import bot, notifier, users  # noqa: E402
 
 OWNER_CHAT = 111

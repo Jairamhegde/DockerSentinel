@@ -5,7 +5,8 @@ Sends alerts to the registered users on Telegram (see users.py for who
 gets what, and bot.py for how people register).
 
 The Telegram Bot API is called with the Python standard library (urllib).
-Messages go through one background queue, so:
+Every alert is also posted to the webhook address, if one is set (see
+webhook.py). Messages go through one background queue, so:
   - a slow network never delays diagnosis or recovery
   - Telegram's rate limit (HTTP 429) is respected: wait and retry
   - a user who blocked the bot (HTTP 403) is unsubscribed automatically
@@ -24,7 +25,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from sentinel import mailer, subscribers, users
+from sentinel import mailer, subscribers, users, webhook
 
 
 API_URL = "https://api.telegram.org/bot"
@@ -130,6 +131,19 @@ class Notifier:
         if self.enabled:
             threading.Thread(target=self.send_loop, daemon=True).start()
 
+        # Webhook: a second background queue, so a slow or broken webhook never
+        # delays Telegram, email, diagnosis or recovery.
+        self.webhook_box = queue.Queue()
+        self.webhook_enabled = webhook.is_configured()
+        self.webhook_error_at = 0
+
+        problem = webhook.describe_problem()
+        if problem:
+            self.printer("[notify] " + problem)
+
+        if self.webhook_enabled:
+            threading.Thread(target=self.webhook_loop, daemon=True).start()
+
     def notify(self, kind, title, lines, container=None):
         text = format_message(kind, title, lines)
 
@@ -154,6 +168,24 @@ class Notifier:
 
         if kind not in users.SYSTEM_KINDS:
             self.notify_subscribers(title, text, {user["chat_id"] for user in recipients})
+            self.notify_webhook(kind, title, lines, container, text)
+
+    def notify_webhook(self, kind, title, lines, container, text):
+        """
+        Queues the alert for the webhook. Only real alerts go there: system
+        messages (registrations, phone numbers) stay inside Sentinel.
+        """
+        if not self.webhook_enabled:
+            return
+
+        try:
+            payload = webhook.build_payload(kind, title, lines, container, text)
+        except Exception as error:  # a strange alert must never break the others
+            self.printer("[notify] could not build the webhook message: " + str(error))
+            return
+
+        self.webhook_box.put((payload, 0))
+        self.printer("         -> webhook")
 
     def notify_subscribers(self, title, text, already_sent):
         """People who signed up on the web page: email and/or Telegram."""
@@ -188,6 +220,43 @@ class Notifier:
                 mailer.send_email(address, subject, body)
             except Exception as error:
                 self.printer("[notify] email to " + address + " failed: " + str(error))
+
+    def webhook_loop(self):
+        """
+        Sends the queued alerts to the webhook, one at a time. The thread
+        never stops: whatever goes wrong with one message, the next one is
+        still sent.
+        """
+        while True:
+            payload, tries = self.webhook_box.get()
+
+            try:
+                webhook.send(payload)
+            except webhook.WebhookError as error:
+                self.handle_webhook_error(error, payload, tries)
+            except Exception as error:
+                self.print_webhook_error("unexpected error: " + type(error).__name__)
+
+    def handle_webhook_error(self, error, payload, tries):
+        """
+        Temporary problems (no connection, a busy server, a rate limit) are
+        tried again a few times. A refusal like 400, 403 or 404 is not: the
+        address or the message is wrong and trying again cannot fix it.
+        """
+        temporary = error.status == 0 or error.status == 429 or error.status >= 500
+
+        if temporary and tries < MAX_RETRIES:
+            time.sleep(5)
+            self.webhook_box.put((payload, tries + 1))
+            return
+
+        self.print_webhook_error(str(error))
+
+    def print_webhook_error(self, message):
+        # Do not flood the terminal when the webhook is down.
+        if time.time() - self.webhook_error_at > 60:
+            self.webhook_error_at = time.time()
+            self.printer("[notify] webhook message failed: " + message)
 
     def send_loop(self):
         while True:

@@ -7,6 +7,8 @@ on this machine (connection: local), using the community.docker collection.
     restart.yml        restart the container
     raise_memory.yml   raise its memory limit and start it
     rollback.yml       re-create it from the last good image
+    pull_retry.yml     pull its image again (after a temporary network or
+                       rate-limit error), then start it
 
 The functions that build the playbook variables are pure (they only read
 `docker inspect` dictionaries), so they can be tested without Docker.
@@ -30,6 +32,7 @@ PLAYBOOKS = {
     "restart": "restart.yml",
     "raise_memory": "raise_memory.yml",
     "rollback": "rollback.yml",
+    "retry_pull": "pull_retry.yml",
 }
 
 TIMEOUT_SECONDS = 180
@@ -48,6 +51,28 @@ def restart_vars(attrs):
     return {
         "container_name": container_name(attrs),
         "container_image": attrs["Image"],
+    }
+
+
+def pull_retry_vars(attrs):
+    """
+    Variables for pull_retry.yml.
+
+    The image to pull is the name the container was started with (for
+    example "myapp:1.0"), read from `docker inspect`. It is deliberately
+    never taken from the logs. Raises ValueError when the container has no
+    pullable name (it was started from a bare image ID), so the caller can
+    report that instead of running a playbook that cannot work.
+    """
+    reference = (attrs.get("Config") or {}).get("Image") or ""
+
+    if reference == "" or reference.startswith("sha256:"):
+        raise ValueError("the container was started from an image ID, so there is no image name to pull")
+
+    return {
+        "container_name": container_name(attrs),
+        "container_image": attrs["Image"],
+        "image_reference": reference,
     }
 
 

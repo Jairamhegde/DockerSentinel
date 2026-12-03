@@ -9,6 +9,8 @@ does it with an Ansible playbook (see automation.py):
     out of memory, container has a limit        raise_memory (x1.5)
     new image build broke it (Dockerfile step,  rollback to the last good
       new code, new start command)                image
+    image pull failed for a temporary reason    pull again (retry_pull)
+      (registry unreachable, rate limit)
     temporary problem (service not ready,       restart
       health check failing, nothing changed)
     needs a human (missing env var, bad port,   give_up -> Telegram alert
@@ -30,11 +32,12 @@ import queue
 import threading
 from datetime import datetime, timedelta
 
-from sentinel import changes
+from sentinel import changes, rules
 
 
 MAX_ATTEMPTS = 3
 MAX_MEMORY_RAISES = 2
+MAX_PULL_RETRIES = 2
 MEMORY_FACTOR = 1.5
 RECOVERED_AFTER = 15
 # A failure within this time of the previous one belongs to the same incident
@@ -101,6 +104,7 @@ def label(action):
         "restart": "restart the container",
         "raise_memory": "raise the memory limit",
         "rollback": "roll back to the last good image",
+        "retry_pull": "pull the image again",
     }.get(action, action)
 
 
@@ -115,6 +119,42 @@ def is_setting_change(difference):
     return difference["key"].startswith(SETTING_PREFIXES)
 
 
+def normalize_image(name):
+    """
+    Writes an image name in one standard form so two spellings of the same
+    image compare equal:  "nginx", "library/nginx:latest" and
+    "docker.io/library/nginx:latest"  ->  "nginx:latest".
+    """
+    name = (name or "").strip().lower().split("@")[0]
+
+    if name == "":
+        return ""
+
+    for prefix in ("docker.io/", "index.docker.io/", "registry-1.docker.io/"):
+        if name.startswith(prefix):
+            name = name[len(prefix):]
+
+    if name.startswith("library/"):
+        name = name[len("library/"):]
+
+    # No tag after the last "/" means Docker uses "latest". (A colon before
+    # the last "/" belongs to a registry port, like localhost:5000/app.)
+    if ":" not in name.rsplit("/", 1)[-1]:
+        name += ":latest"
+
+    return name
+
+
+def same_image(first, second):
+    """
+    True if both names are the same image. Two empty names are not "the
+    same": there is nothing to compare.
+    """
+    first = normalize_image(first)
+
+    return first != "" and first == normalize_image(second)
+
+
 def is_permanent(trigger, evidence):
     if trigger == "failed to start":
         return True
@@ -124,6 +164,20 @@ def is_permanent(trigger, evidence):
     for pattern in PERMANENT_PATTERNS:
         if pattern in text:
             return True
+
+    # A missing or invalid environment variable stays missing after a
+    # restart, so restarting can never fix it. The original upper/lower case
+    # text is used here, because variable names are case-sensitive.
+    if rules.find_env_problem(rules.get_text(evidence)) is not None:
+        return True
+
+    # Same for an image that cannot be pulled because its name, tag, login
+    # or CPU type is wrong. A network error or a rate limit is temporary, so
+    # for those a restart may still work.
+    pull_failure = rules.find_pull_failure(rules.get_text(evidence))
+    if pull_failure is not None and pull_failure["kind"] in rules.PERMANENT_PULL_KINDS:
+        return True
+
     return False
 
 
@@ -178,6 +232,36 @@ def decide(trigger, evidence, differences, container, good_image_id, tried):
     if top is not None and is_setting_change(top):
         return plan("give_up", "A container setting changed since it last worked: " + changes.describe(top) +
                     " Sentinel cannot safely guess the right value.")
+
+    # 3b. The image could not be downloaded for a temporary reason (registry
+    #     unreachable, rate limit). Pulling it again after a pause can work.
+    #     This comes before the "permanent" check, because a failed pull
+    #     means the container never started ("failed to start").
+    pull = rules.find_pull_failure(rules.get_text(evidence), evidence.get("image") or "")
+
+    if pull is not None and pull["kind"] in rules.RETRYABLE_PULL_KINDS:
+        image = evidence.get("image") or ""
+
+        if image == "" or image.startswith("sha256:"):
+            return plan("give_up", "The image could not be downloaded, but the container was started from an "
+                        "image ID, so there is no image name to pull again.")
+
+        # The failing pull must be this container's own image. Pulling a
+        # different image would not fix it.
+        if pull["image"] != "" and not same_image(pull["image"], image):
+            return plan("give_up", "The failed download is for the image " + pull["image"] +
+                        ", not for this container's image (" + image + "), so pulling again would not fix it.")
+
+        if tried.count("retry_pull") >= MAX_PULL_RETRIES:
+            return plan("give_up", "Pulling the image again " + str(MAX_PULL_RETRIES) +
+                        " times did not help. The registry or the network is down for longer than a short wait.")
+
+        what = "the registry refused the download (rate limit)" if pull["kind"] == "rate_limit" \
+            else "the registry could not be reached"
+
+        return plan("retry_pull", "The image " + image + " could not be downloaded: " + what +
+                    ". That is usually temporary, so Sentinel will pull it again (up to 3 tries, 15 s apart) "
+                    "and start the container.")
 
     # 4. Errors a restart can never fix.
     if is_permanent(trigger, evidence):
@@ -367,6 +451,13 @@ class RecoveryManager:
             variables = automation.restart_vars(attrs)
         elif action == "raise_memory":
             variables = automation.raise_memory_vars(attrs, decision["memory"])
+        elif action == "retry_pull":
+            try:
+                variables = automation.pull_retry_vars(attrs)
+            except ValueError as error:
+                self.give_up(incident, trigger, "Cannot pull the image again: " + str(error) + ".",
+                             cause_lines, findings, kind, title)
+                return
         else:
             image_config = self.image_config(attrs["Image"])
             variables = automation.rollback_vars(attrs, image_config, decision["image"])

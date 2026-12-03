@@ -7,3 +7,9 @@ sentinelenv/
 *.db
 live_test.log
 .~lock.*#
+
+#claude files
+CLAUDE.md
+
+# private settings (webhook address, tokens)
+.env

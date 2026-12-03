@@ -28,6 +28,7 @@ from sentinel import automation
 from sentinel import bot
 from sentinel import collector
 from sentinel import demo
+from sentinel import envfile
 from sentinel import memory
 from sentinel import notifier as notifier_module
 from sentinel import recovery
@@ -317,6 +318,10 @@ def run_users(arguments):
 
 
 def main():
+    # Settings from a ".env" file in the current folder (for example
+    # WEBHOOK_URL). A setting already set in the terminal is never replaced.
+    envfile.load_env_file()
+
     parser = argparse.ArgumentParser(
         prog="sentinel",
         description="Detects, diagnoses and recovers failing Docker containers.",

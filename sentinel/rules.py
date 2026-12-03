@@ -11,6 +11,23 @@ This file only does logic - it never talks to Docker and never prints,
 so any front end (terminal, TUI, notifications) can reuse it.
 """
 
+import re
+import shlex
+
+
+def get_text(evidence):
+    """
+    The container's logs and Docker's error message as one string, keeping
+    the original upper/lower case (variable names and image names are
+    case-sensitive, so they must not be lowercased).
+
+    Uses .get() so a missing or None field never breaks the diagnosis.
+    """
+    logs = evidence.get("logs") or ""
+    error = evidence.get("error") or ""
+
+    return logs + "\n" + error
+
 
 def make_finding(cause, fix, command=""):
     finding = {
@@ -56,6 +73,349 @@ def find_port(error):
     return pieces[-1]
 
 
+# ---------------------------------------------------------------------------
+# Missing or invalid environment variable
+# ---------------------------------------------------------------------------
+
+# One environment variable name, optionally wrapped in quotes or backticks.
+# The name itself is captured as group 1.
+ENV_NAME = r"""['"`]?([A-Za-z_][A-Za-z0-9_]*)['"`]?"""
+
+# Words a pattern could capture by accident instead of a real variable name.
+NOT_A_VARIABLE_NAME = (
+    "a", "an", "the", "is", "are", "not", "set", "variable", "variables",
+    "env", "var", "environment", "required", "missing", "empty", "undefined",
+)
+
+# Variables the official database images ask for when they start without
+# a password. They print "Database is uninitialized and password option is
+# not specified" and name the variable they need.
+DATABASE_PASSWORD_VARIABLES = (
+    "POSTGRES_PASSWORD",
+    "MYSQL_ROOT_PASSWORD",
+    "MARIADB_ROOT_PASSWORD",
+)
+
+# Each entry is (kind, regular expression, name must be UPPER_CASE).
+# Every expression has exactly one group: the variable name.
+# The "UPPER_CASE" flag is for loose patterns, where an all-capital name is
+# the evidence that the word really is an environment variable.
+ENV_PATTERNS = [
+    # "environment variable DATABASE_URL is not set" / "... is required"
+    ("missing", re.compile(
+        r"environment variable\s+" + ENV_NAME +
+        r"\s+(?:is\s+|are\s+)?(?:not set|not defined|undefined|missing|required|must be set|is empty|not found)",
+        re.IGNORECASE), False),
+
+    # "missing required environment variable: SECRET_KEY"
+    ("missing", re.compile(
+        r"(?:missing|required|undefined|unset)\s+(?:required\s+)?(?:environment variable|env variable|env var)s?:?\s+" +
+        ENV_NAME, re.IGNORECASE), False),
+
+    # "env var DB_HOST not set"
+    ("missing", re.compile(
+        r"(?:env variable|env var)\s+" + ENV_NAME + r"\s+(?:is\s+)?(?:not set|not defined|undefined|required|missing)",
+        re.IGNORECASE), False),
+
+    # "The API_KEY variable is not set"
+    ("missing", re.compile(
+        r"\b([A-Z][A-Z0-9_]+)\s+(?:environment\s+)?variable\s+is\s+not\s+set"), True),
+
+    # Shell scripts with "set -u":  "app.sh: line 3: DB_HOST: unbound variable"
+    ("missing", re.compile(
+        r"([A-Za-z_][A-Za-z0-9_]*):\s+(?:unbound variable|parameter (?:null or )?not set)",
+        re.IGNORECASE), False),
+
+    # Python:  KeyError: 'DATABASE_URL'  (checked further in find_env_problem)
+    ("missing", re.compile(r"KeyError:\s*" + ENV_NAME), True),
+
+    # "invalid value for environment variable PORT"
+    ("invalid", re.compile(
+        r"invalid\s+(?:value\s+)?(?:for\s+)?(?:the\s+)?(?:environment variable|env variable|env var)\s+" + ENV_NAME,
+        re.IGNORECASE), False),
+
+    # "environment variable PORT is invalid" / "has an invalid value"
+    ("invalid", re.compile(
+        r"(?:environment variable|env variable|env var)\s+" + ENV_NAME + r"\s+(?:has\s+an?\s+|is\s+)?invalid",
+        re.IGNORECASE), False),
+]
+
+
+def clean_variable_name(name):
+    """
+    Returns the name if it looks like a real environment variable,
+    otherwise "" (so the message just says "a variable" instead of
+    naming a wrong word).
+    """
+    if name is None or name == "" or len(name) > 64:
+        return ""
+
+    if name.lower() in NOT_A_VARIABLE_NAME:
+        return ""
+
+    return name
+
+
+def find_env_problem(text):
+    """
+    Looks for a missing or invalid environment variable in the logs and
+    in Docker's error message.
+
+    Returns None when there is no sign of one, otherwise a dictionary:
+      {"kind": "missing" or "invalid", "name": "DATABASE_URL" or ""}
+    "name" is empty when the log says there is a problem but not which
+    variable.
+    """
+    if not text:
+        return None
+
+    has_environ = "environ" in text.lower()
+
+    for kind, pattern, needs_upper_case in ENV_PATTERNS:
+        for match in pattern.finditer(text):
+            name = clean_variable_name(match.group(1))
+
+            # The sentence clearly says "an environment variable is not set"
+            # but the word after it was not a name (for example "environment
+            # variable is not set"). The problem is real, only the name is
+            # unknown. Loose patterns cannot make this claim, so they skip.
+            if name == "" and not needs_upper_case:
+                return {"kind": kind, "name": ""}
+
+            if name == "":
+                continue
+
+            # A loose pattern (for example KeyError) is also used for
+            # ordinary dictionary errors. Only trust it when the name looks
+            # like an environment variable (ALL CAPITALS), or the traceback
+            # mentions "environ" (os.environ["X"] raised it).
+            if needs_upper_case and not (name.isupper() or has_environ):
+                continue
+
+            return {"kind": kind, "name": name}
+
+    # The official database images do not name a pattern above, they just
+    # say the password option is missing.
+    lowered = text.lower()
+    if "uninitialized" in lowered and "password" in lowered and (
+            "not specified" in lowered or "must specify" in lowered):
+        for variable in DATABASE_PASSWORD_VARIABLES:
+            if variable in text:
+                return {"kind": "missing", "name": variable}
+
+        return {"kind": "missing", "name": ""}
+
+    return None
+
+
+def check_environment(evidence):
+    """
+    Explains a container that cannot run because an environment variable
+    is missing, empty or has a wrong value.
+    """
+    problem = find_env_problem(get_text(evidence))
+
+    if problem is None:
+        return []
+
+    name = problem["name"]
+    container = shlex.quote(str(evidence.get("name") or ""))
+
+    # Lists the variable NAMES only (cut removes everything after the "="),
+    # so the command never prints secret values on the screen.
+    command = ("docker inspect " + container +
+               " --format '{{range .Config.Env}}{{println .}}{{end}}' | cut -d= -f1")
+
+    how_to_set = ("Pass it when you start the container: -e " + (name or "NAME") + "=value, or --env-file .env, "
+                  "or the 'environment:' section of docker-compose.yml. Names are case-sensitive. "
+                  "These are the variable names the container has now:")
+
+    if problem["kind"] == "invalid":
+        if name != "":
+            cause = "The environment variable " + name + " has a value the app cannot accept."
+        else:
+            cause = "The app reported an environment variable with an invalid value (the log does not say which one)."
+
+        fix = ("Check the format the app expects (for example a number, a URL or true/false) and correct the value. " +
+               how_to_set)
+
+        return [make_finding(cause, fix, command)]
+
+    if name != "":
+        cause = "The app needs the environment variable " + name + ", but it is not set (or it is empty)."
+    else:
+        cause = "The app reported a missing environment variable (the log does not say which one)."
+
+    fix = "Set it and start the container again. " + how_to_set
+
+    return [make_finding(cause, fix, command)]
+
+
+# ---------------------------------------------------------------------------
+# Image pull failure
+# ---------------------------------------------------------------------------
+
+# Where Docker prints the image name inside a pull error. Group 1 is the name.
+IMAGE_NAME_PATTERNS = [
+    re.compile(r"pull access denied for\s+([^\s,\"']+)", re.IGNORECASE),
+    re.compile(r"manifest for\s+([^\s,\"']+)\s+not found", re.IGNORECASE),
+    re.compile(r"failed to resolve reference\s+\"([^\"]+)\"", re.IGNORECASE),
+    re.compile(r"(?:error )?pulling image[:\s]+[\"']?([^\s,\"']+)", re.IGNORECASE),
+]
+
+# Text that shows a message is about pulling an image (and not an app that
+# merely cannot reach the network). The "network" kind needs one of these.
+PULL_CONTEXT = (
+    "failed to resolve reference",
+    "error pulling image",
+    "failed to pull",
+    "pull access denied",
+    "manifest unknown",
+    "toomanyrequests",
+    "no matching manifest",
+    "/manifests/",
+    "failed to authorize",
+)
+
+# Words that mean the registry could not be reached.
+NETWORK_WORDS = (
+    "no such host",
+    "connection refused",
+    "i/o timeout",
+    "tls handshake timeout",
+    "temporary failure in name resolution",
+    "network is unreachable",
+    "request canceled while waiting for connection",
+    "context deadline exceeded",
+)
+
+# A restart cannot fix these kinds: the image name, tag, login or platform is
+# wrong. "network" and "rate_limit" are temporary, so a retry may work.
+PERMANENT_PULL_KINDS = ("not_found", "tag_missing", "denied", "platform")
+
+# These two are temporary, so pulling again after a short wait can work.
+RETRYABLE_PULL_KINDS = ("network", "rate_limit")
+
+
+def find_pull_failure(text, default_image=""):
+    """
+    Looks for a failed image pull in Docker's error message or the logs.
+
+    Returns None if there is no sign of one, otherwise a dictionary:
+      {"kind": one of the kinds below, "image": "nginx:latestt" or default_image}
+
+      rate_limit   the registry says too many pulls ("toomanyrequests")
+      platform     the image has no version for this CPU ("no matching manifest")
+      tag_missing  the image exists but the tag does not ("manifest unknown")
+      denied       login required or wrong login ("unauthorized", "denied")
+      not_found    wrong image name, or a private image ("pull access denied ...")
+      network      the registry could not be reached
+      unknown      a pull error without a recognised reason
+    """
+    if not text:
+        return None
+
+    lowered = text.lower()
+
+    # Is this message about pulling an image at all?
+    if not any(word in lowered for word in PULL_CONTEXT):
+        return None
+
+    image = default_image or ""
+
+    for pattern in IMAGE_NAME_PATTERNS:
+        match = pattern.search(text)
+
+        if match:
+            image = match.group(1).strip().rstrip(".:")
+            break
+
+    # The order matters: the most specific reasons are checked first.
+    if "toomanyrequests" in lowered or "rate limit" in lowered:
+        kind = "rate_limit"
+    elif "no matching manifest" in lowered:
+        kind = "platform"
+    elif "manifest unknown" in lowered or re.search(r"manifest for .+ not found", lowered):
+        kind = "tag_missing"
+    elif "pull access denied" in lowered or "repository does not exist" in lowered:
+        # Docker uses this one message for a wrong name AND for a private
+        # image without login, so the finding mentions both possibilities.
+        kind = "not_found"
+    elif ("unauthorized" in lowered or "authentication required" in lowered or
+            "requested access to the resource is denied" in lowered or "incorrect username or password" in lowered):
+        kind = "denied"
+    elif "failed to resolve reference" in lowered and ": not found" in lowered:
+        kind = "not_found"
+    elif any(word in lowered for word in NETWORK_WORDS):
+        kind = "network"
+    else:
+        kind = "unknown"
+
+    return {"kind": kind, "image": image}
+
+
+def check_image_pull(evidence):
+    """
+    Explains a container whose image could not be downloaded.
+    """
+    default_image = str(evidence.get("image") or "")
+    failure = find_pull_failure(get_text(evidence), default_image)
+
+    if failure is None:
+        return []
+
+    kind = failure["kind"]
+    image = failure["image"]
+    shown = image if image != "" else "the image"
+    quoted = shlex.quote(image) if image != "" else "IMAGE"
+
+    # One command is enough for every kind: pulling it by hand shows the
+    # registry's own message, which is the quickest way to check the fix.
+    pull_command = "docker pull " + quoted
+
+    if kind == "rate_limit":
+        cause = "The registry refused to send " + shown + " because too many images were pulled (rate limit)."
+        fix = ("Wait a few minutes and try again. Logging in raises the limit a lot, so run 'docker login' "
+               "(a free account is enough), or use a registry mirror.")
+        return [make_finding(cause, fix, "docker login")]
+
+    if kind == "platform":
+        cause = shown + " has no version built for this machine's CPU type."
+        fix = ("Pull the version for your CPU, for example --platform linux/amd64 (it can run slower under "
+               "emulation), or use an image that supports your CPU.")
+        return [make_finding(cause, fix, "docker pull --platform linux/amd64 " + quoted)]
+
+    if kind == "tag_missing":
+        cause = "The image " + shown + " could not be pulled because that tag (version) does not exist."
+        fix = ("Check the tag after the colon for typos. Look at the registry page of the image for the tags "
+               "that exist. If you built the image yourself, make sure it was pushed with this tag.")
+        return [make_finding(cause, fix, pull_command)]
+
+    if kind == "denied":
+        cause = "The registry did not allow downloading " + shown + ": a login is needed, or the login is wrong."
+        fix = ("Log in to the registry that owns the image. If you are already logged in, check that the account "
+               "may pull this image and that the saved password or token has not expired.")
+        return [make_finding(cause, fix, "docker login")]
+
+    if kind == "not_found":
+        cause = ("The image " + shown + " was not found. Either the name is spelled wrong, "
+                 "or it is a private image and you are not logged in.")
+        fix = ("Check the image name for typos, including the registry name in front of it. If it is private, "
+               "run 'docker login' first.")
+        return [make_finding(cause, fix, pull_command)]
+
+    if kind == "network":
+        cause = "Docker could not reach the registry to download " + shown + "."
+        fix = ("Check your internet connection, DNS and any proxy or VPN. This is usually temporary: try again "
+               "in a minute. If you are behind a proxy, Docker needs the proxy configured as well.")
+        return [make_finding(cause, fix, pull_command)]
+
+    cause = "Docker could not download the image " + shown + "."
+    fix = "Pull it by hand and read the message Docker gives:"
+
+    return [make_finding(cause, fix, pull_command)]
+
+
 def check_exit_code(evidence):
     """
     The exit code tells us HOW the container died.
@@ -81,6 +441,17 @@ def check_exit_code(evidence):
             "The container was force-killed, not because of memory.",
             "Either someone ran 'docker kill', or 'docker stop' waited 10 seconds and gave up because the app ignores the stop signal. "
             "Adding --init to 'docker run' usually fixes the second case.",
+        ))
+
+    if exit_code == 143 and not evidence["oom_killed"]:
+        findings.append(make_finding(
+            "The container was asked to stop with a SIGTERM signal (exit code 143), the polite 'please shut down' "
+            "request that 'docker stop', docker compose and orchestrators send. The app obeyed, so this is a stop "
+            "request, not a crash.",
+            "If you did not stop it yourself, find out who did: someone or a script ran 'docker stop' or "
+            "'docker compose down', a health check or orchestrator restarted it, or the machine was shutting down. "
+            "The last hour of Docker events for this container shows what happened:",
+            "docker events --since 1h --until 0s --filter container=" + shlex.quote(str(evidence["name"])),
         ))
 
     if exit_code == 127:
@@ -187,6 +558,85 @@ def check_health(evidence):
     return findings
 
 
+# Colour codes that many apps print in their logs, for example "\x1b[31m".
+ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+
+# A log line longer than this is shortened, so one huge line cannot flood
+# a ticket or a Telegram message.
+MAX_LOG_LINE = 200
+
+
+def last_log_line(logs):
+    """
+    The last line of the logs that has any text, without colour codes and
+    shortened if it is very long. Returns "" when there is nothing to show.
+
+    When an app stops with a general error, its last line is usually the
+    error message itself, so it is the best clue we can give.
+    """
+    if not logs:
+        return ""
+
+    for line in reversed(logs.splitlines()):
+        line = ANSI_ESCAPE.sub("", line).strip()
+
+        if line == "":
+            continue
+
+        if len(line) > MAX_LOG_LINE:
+            return line[:MAX_LOG_LINE - 3] + "..."
+
+        return line
+
+    return ""
+
+
+def check_general_exit(evidence):
+    """
+    Exit codes 1 and 2 are very common and say little. They are only used
+    when no better explanation was found, so the finding is marked "generic":
+    it is dropped as soon as something more specific is known (for example
+    a change since the last good run).
+
+      1   the app hit an error and quit - the general "something went wrong"
+      2   the app was used wrongly: bad arguments or a syntax error
+          (shell scripts and Python command-line tools use it for this)
+    """
+    exit_code = evidence["exit_code"]
+
+    if exit_code not in (1, 2):
+        return []
+
+    name = shlex.quote(str(evidence.get("name") or ""))
+    last_line = last_log_line(evidence.get("logs"))
+    command = "docker logs --tail 50 " + name
+
+    if exit_code == 1:
+        cause = "The app stopped with exit code 1, the general 'something went wrong' code. It hit an error and quit."
+
+        if last_line != "":
+            cause += " Its last log line was: \"" + last_line + "\""
+            fix = "The last error lines in the logs usually name the cause. Read more of them:"
+        else:
+            cause += " It wrote nothing to its logs, so Docker has no more detail."
+            fix = ("Check that the app prints its errors to the screen (stdout / stderr) and not only to a file "
+                   "inside the container. Then read the logs again:")
+    else:
+        cause = ("The app stopped with exit code 2, which programs use for 'used wrongly': bad command-line "
+                 "arguments, or a syntax error in a script.")
+
+        if last_line != "":
+            cause += " Its last log line was: \"" + last_line + "\""
+
+        fix = ("Check the arguments in CMD / ENTRYPOINT (or 'command:' in docker-compose.yml) and the script "
+               "for typos or a syntax error. The full message is in the logs:")
+
+    finding = make_finding(cause, fix, command)
+    finding["generic"] = True
+
+    return [finding]
+
+
 def diagnose(evidence):
     """
     Run every check and return all findings.
@@ -196,6 +646,8 @@ def diagnose(evidence):
     findings = []
     findings.extend(check_exit_code(evidence))
     findings.extend(check_messages(evidence))
+    findings.extend(check_environment(evidence))
+    findings.extend(check_image_pull(evidence))
     findings.extend(check_health(evidence))
 
     if len(findings) > 0:
@@ -207,6 +659,13 @@ def diagnose(evidence):
             "Read the 'Docker says' line above - it is the reason Docker gave.",
         )
     else:
+        # Exit codes 1 and 2 get their own explanation. Any other unknown
+        # exit code falls through to the general message below.
+        general = check_general_exit(evidence)
+
+        if len(general) > 0:
+            return general
+
         fallback = make_finding(
             "The app stopped with exit code " + str(evidence["exit_code"]) + ". This is not a known pattern yet.",
             "The app's own error message is usually in its logs:",

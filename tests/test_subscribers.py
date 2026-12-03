@@ -5,6 +5,9 @@ from unittest import mock
 
 from sentinel import notifier, subscribers
 
+# Tests must never post to a real webhook that is set in the developer's shell.
+os.environ.pop("WEBHOOK_URL", None)
+
 
 class SubscriberTests(unittest.TestCase):
     def setUp(self):
