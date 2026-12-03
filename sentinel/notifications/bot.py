@@ -26,8 +26,8 @@ import re
 import time
 from datetime import datetime, timedelta
 
-from sentinel import notifier as telegram
-from sentinel import subscribers, users
+from sentinel.notifications import notifier as telegram
+from sentinel.accounts import subscribers, users
 
 
 POLL_SECONDS = 25
@@ -408,7 +408,7 @@ class Bot:
 
 
 def mailer_on():
-    from sentinel import mailer
+    from sentinel.notifications import mailer
     return mailer.is_configured()
 
 

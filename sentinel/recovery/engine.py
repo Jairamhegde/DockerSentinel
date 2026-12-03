@@ -32,7 +32,7 @@ import queue
 import threading
 from datetime import datetime, timedelta
 
-from sentinel import changes, rules
+from sentinel.diagnosis import changes, rules
 
 
 MAX_ATTEMPTS = 3
@@ -377,8 +377,8 @@ class RecoveryManager:
             return incident
 
     def handle(self, trigger, evidence, findings):
-        from sentinel import automation
-        from sentinel import tracker
+        from sentinel.recovery import automation
+        from sentinel.monitoring import tracker
 
         now = datetime.now()
         name = evidence["name"]

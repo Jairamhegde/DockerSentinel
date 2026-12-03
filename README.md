@@ -97,6 +97,18 @@ Python 3.9+ (standard library plus the `docker` SDK) · Docker Engine API · Ans
                               notifier.py ──► Telegram        (bot.py, users.py, memory.py)
 ```
 
+```
+sentinel/
+  cli.py  envfile.py      the `sentinel` command, .env settings
+  monitoring/             collector, tracker, memory
+  diagnosis/              rules, changes
+  recovery/               engine, automation, playbooks/
+  notifications/          notifier, mailer, webhook, bot
+  accounts/               users, subscribers
+  storage/                store (SQLite)
+  interface/              ticket, web, demo
+```
+
 Sentinel is a normal Docker client: it doesn't sit between you and Docker, so Docker keeps working if Sentinel stops. Env var **values are never stored**, only SHA-256 fingerprints.
 
 More detail (algorithm, recovery table, alerts, live tests): [docs/DETAILS.md](docs/DETAILS.md) · demo walkthrough: [docs/DEMO.md](docs/DEMO.md).

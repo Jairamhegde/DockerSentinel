@@ -26,7 +26,7 @@ import shutil
 import sys
 import textwrap
 
-from sentinel.rules import short_error
+from sentinel.diagnosis.rules import short_error
 
 
 RESET = "\033[0m"

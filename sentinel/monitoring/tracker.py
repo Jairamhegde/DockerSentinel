@@ -21,10 +21,10 @@ import re
 
 import docker
 
-from sentinel import changes
-from sentinel import collector
-from sentinel import rules
-from sentinel import store
+from sentinel.diagnosis import changes
+from sentinel.monitoring import collector
+from sentinel.diagnosis import rules
+from sentinel.storage import store
 
 
 GOOD_AFTER_SECONDS = 15

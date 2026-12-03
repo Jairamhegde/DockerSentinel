@@ -85,7 +85,8 @@ def check_prerequisites():
     else:
         problems.append("Ansible missing:  sudo apt install ansible")
 
-    from sentinel import notifier, users
+    from sentinel.notifications import notifier
+    from sentinel.accounts import users
     if notifier.is_configured():
         active = [user for user in users.list_users() if user["status"] == users.STATUS_ACTIVE]
         if active:
@@ -245,7 +246,7 @@ def wait_good_run(app_key, timeout=45):
     """
     Wait until Sentinel has saved a good run of this app (15 s running).
     """
-    from sentinel import store
+    from sentinel.storage import store
     deadline = time.time() + timeout
     while time.time() < deadline:
         if store.last_good_snapshot(app_key) is not None:

@@ -3,7 +3,8 @@ import tempfile
 import unittest
 from unittest import mock
 
-from sentinel import notifier, subscribers
+from sentinel.notifications import notifier
+from sentinel.accounts import subscribers
 
 # Tests must never post to a real webhook that is set in the developer's shell.
 os.environ.pop("WEBHOOK_URL", None)
@@ -38,7 +39,7 @@ class SubscriberTests(unittest.TestCase):
         subscribers.sign_up("Ravi", "r@example.com", False)
         mail = []
         with mock.patch.dict(os.environ, {"SENTINEL_SMTP_HOST": "smtp.test"}), \
-                mock.patch("sentinel.mailer.send_email", lambda *a: mail.append(a)):
+                mock.patch("sentinel.notifications.mailer.send_email", lambda *a: mail.append(a)):
             alerts = notifier.Notifier(printer=lambda *_: None)
             alerts.notify("failed", "web crashed", ["Cause: x"])
             alerts.notify("admin", "secret", ["x"])

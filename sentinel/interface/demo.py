@@ -17,10 +17,10 @@ from datetime import datetime
 
 import docker
 
-from sentinel import collector
-from sentinel import store
-from sentinel import tracker
-from sentinel.ticket import print_ticket
+from sentinel.monitoring import collector
+from sentinel.storage import store
+from sentinel.monitoring import tracker
+from sentinel.interface.ticket import print_ticket
 
 
 DEMO_NAME = "sentinel-demo"

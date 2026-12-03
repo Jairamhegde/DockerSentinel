@@ -1,5 +1,5 @@
 """
-Tests for the diagnosis rules (sentinel/rules.py).
+Tests for the diagnosis rules (sentinel/diagnosis/rules.py).
 
 Run them with:   python3 -m unittest discover tests
 Docker is not needed: the rules only read a dictionary of evidence.
@@ -11,7 +11,8 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from sentinel import recovery, rules  # noqa: E402
+from sentinel.recovery import engine as recovery  # noqa: E402
+from sentinel.diagnosis import rules  # noqa: E402
 
 
 def make_evidence(**changes):

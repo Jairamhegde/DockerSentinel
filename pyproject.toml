@@ -36,8 +36,8 @@ Issues = "https://github.com/Jairamhegde/DockerSentinel/issues"
 [project.scripts]
 sentinel = "sentinel.cli:main"
 
-[tool.setuptools]
-packages = ["sentinel"]
+[tool.setuptools.packages.find]
+include = ["sentinel", "sentinel.*"]
 
 [tool.setuptools.package-data]
-sentinel = ["playbooks/*.yml"]
+"sentinel.recovery" = ["playbooks/*.yml"]

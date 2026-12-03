@@ -1,6 +1,6 @@
 """
 Tests for the .env reader (sentinel/envfile.py) and the webhook sender
-(sentinel/webhook.py).
+(sentinel/notifications/webhook.py).
 
 The webhook tests talk to a small server running on this computer
 (127.0.0.1), so no internet and no real webhook is needed.
@@ -22,7 +22,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 # Tests must never post to a real webhook that is set in the developer's shell.
 os.environ.pop("WEBHOOK_URL", None)
 
-from sentinel import envfile, notifier, webhook  # noqa: E402
+from sentinel import envfile  # noqa: E402
+from sentinel.notifications import notifier, webhook  # noqa: E402
 import time  # noqa: E402
 
 

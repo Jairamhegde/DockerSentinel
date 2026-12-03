@@ -25,7 +25,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from sentinel import mailer, subscribers, users, webhook
+from sentinel.notifications import mailer, webhook
+from sentinel.accounts import subscribers, users
 
 
 API_URL = "https://api.telegram.org/bot"

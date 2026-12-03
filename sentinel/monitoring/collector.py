@@ -15,7 +15,7 @@ import time
 
 import docker
 
-from sentinel import changes
+from sentinel.diagnosis import changes
 
 
 LOG_LINES = 30

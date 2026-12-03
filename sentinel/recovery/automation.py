@@ -1,7 +1,7 @@
 """
 Automation (Ansible).
 
-Runs the recovery playbooks in sentinel/playbooks/ with `ansible-playbook`
+Runs the recovery playbooks in sentinel/recovery/playbooks/ with `ansible-playbook`
 on this machine (connection: local), using the community.docker collection.
 
     restart.yml        restart the container

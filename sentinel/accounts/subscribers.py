@@ -15,7 +15,7 @@ import re
 import secrets
 from datetime import datetime
 
-from sentinel import store
+from sentinel.storage import store
 
 CREATE_TABLE = """
 CREATE TABLE IF NOT EXISTS subscribers (

@@ -10,7 +10,8 @@ import html
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from sentinel import mailer, notifier, subscribers
+from sentinel.notifications import mailer, notifier
+from sentinel.accounts import subscribers
 
 PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -122,11 +123,11 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def run_web(host="127.0.0.1", port=8080):
-    Handler.bot_name = notifier.is_configured() and __import__("sentinel.bot", fromlist=["x"]).bot_username() or ""
+    Handler.bot_name = notifier.is_configured() and __import__("sentinel.notifications.bot", fromlist=["x"]).bot_username() or ""
     server = ThreadingHTTPServer((host, port), Handler)
     print("Sign-up page: http://%s:%d   (Ctrl+C to stop)" % ("localhost" if host == "127.0.0.1" else host, port))
     print("Telegram: " + ("bot @" + Handler.bot_name if Handler.bot_name else "OFF (set SENTINEL_TELEGRAM_TOKEN)"))
-    print("Email:    " + ("ON" if mailer.is_configured() else "OFF (set SENTINEL_SMTP_HOST, see sentinel/mailer.py)"))
+    print("Email:    " + ("ON" if mailer.is_configured() else "OFF (set SENTINEL_SMTP_HOST, see sentinel/notifications/mailer.py)"))
     try:
         server.serve_forever()
     finally:

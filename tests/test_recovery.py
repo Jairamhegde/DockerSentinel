@@ -16,7 +16,9 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 # Tests must never post to a real webhook that is set in the developer's shell.
 os.environ.pop("WEBHOOK_URL", None)
 
-from sentinel import automation, memory, notifier, recovery  # noqa: E402
+from sentinel.recovery import automation, engine as recovery  # noqa: E402
+from sentinel.monitoring import memory  # noqa: E402
+from sentinel.notifications import notifier  # noqa: E402
 
 MB = 1024 * 1024
 

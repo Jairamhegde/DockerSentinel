@@ -24,20 +24,20 @@ from datetime import datetime
 
 import docker
 
-from sentinel import automation
-from sentinel import bot
-from sentinel import collector
-from sentinel import demo
+from sentinel.recovery import automation
+from sentinel.notifications import bot
+from sentinel.monitoring import collector
+from sentinel.interface import demo
 from sentinel import envfile
-from sentinel import memory
-from sentinel import notifier as notifier_module
-from sentinel import recovery
-from sentinel import rules
-from sentinel import store
-from sentinel import tracker
-from sentinel import users
-from sentinel.notifier import Notifier
-from sentinel.ticket import print_ticket
+from sentinel.monitoring import memory
+from sentinel.notifications import notifier as notifier_module
+from sentinel.recovery import engine as recovery
+from sentinel.diagnosis import rules
+from sentinel.storage import store
+from sentinel.monitoring import tracker
+from sentinel.accounts import users
+from sentinel.notifications.notifier import Notifier
+from sentinel.interface.ticket import print_ticket
 
 
 print_lock = threading.Lock()
@@ -361,7 +361,7 @@ def main():
         elif arguments.command == "notify-test":
             run_notify_test()
         elif arguments.command == "web":
-            from sentinel import web
+            from sentinel.interface import web
             web.run_web(arguments.host, arguments.port)
         elif arguments.command == "users":
             run_users(arguments)

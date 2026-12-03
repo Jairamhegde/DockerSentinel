@@ -22,7 +22,7 @@ Saved in the same SQLite database as the tickets, table `users`.
 import json
 from datetime import datetime
 
-from sentinel import store
+from sentinel.storage import store
 
 
 ALERT_TYPES = {
