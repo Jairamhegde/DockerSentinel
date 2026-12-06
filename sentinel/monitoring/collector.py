@@ -11,11 +11,13 @@ Problems are handed to a callback function `on_problem(trigger, evidence)`,
 so this file does not decide what happens next (print, save, notify...).
 """
 
+import threading
 import time
 
 import docker
 
 from sentinel.diagnosis import changes
+from sentinel.monitoring import naming
 
 
 LOG_LINES = 30
@@ -115,6 +117,11 @@ def get_trigger(evidence):
     Exit code 143 means it was stopped normally with 'docker stop',
     so it is not treated as a problem.
     """
+    # Containers Sentinel made itself (a kept failed container, a test container
+    # from "sentinel try-image") are never problems to repair.
+    if naming.is_sentinel_made(evidence["name"]):
+        return None
+
     status = evidence["status"]
     exit_code = evidence["exit_code"]
 
@@ -200,14 +207,33 @@ def handle_oom_event(client, event, on_problem):
     if evidence["status"] != "running":
         return
 
+    if naming.is_sentinel_made(evidence["name"]):
+        return
+
     evidence["oom_killed"] = True
     evidence["finished_at"] = str(event["timeNano"])
     on_problem("process killed (OOM)", evidence)
 
 
-def watch_events(client, on_problem, on_start, on_exit):
+def close_when_stopped(stop, stream, finished):
     """
-    Wait for Docker events forever.
+    Helper thread body: close the Docker event `stream` as soon as `stop` is
+    set. Closing it is the only way to wake up a loop that is blocked waiting
+    for the next event. Ends by itself when `finished` is set (the loop ended).
+    """
+    while not finished.is_set():
+        if stop.wait(0.5):
+            try:
+                stream.close()
+            except Exception:
+                pass    # already closed
+            return
+
+
+def watch_events(client, on_problem, on_start, on_exit, stop=None):
+    """
+    Wait for Docker events until `stop` (a threading.Event) is set, or forever
+    when it is None.
 
       start -> on_start(container_id)            (to save a snapshot)
       die   -> on_exit(container_id, exit_code)  (to mark the snapshot good/bad)
@@ -220,41 +246,75 @@ def watch_events(client, on_problem, on_start, on_exit):
     filters = {"type": "container"}
     killed_by_user = set()
 
-    for event in client.events(decode=True, filters=filters):
-        container_id = event["Actor"]["ID"]
+    stream = client.events(decode=True, filters=filters)
+    finished = threading.Event()
+    if stop is not None:
+        threading.Thread(target=close_when_stopped, args=(stop, stream, finished), daemon=True).start()
 
-        if event["Action"] == "kill":
-            killed_by_user.add(container_id)
-            continue
+    try:
+        handle_events(client, stream, killed_by_user, on_problem, on_start, on_exit, stop)
+    finally:
+        finished.set()
 
-        if event["Action"] == "oom":
-            handle_oom_event(client, event, on_problem)
-            continue
 
-        if event["Action"] == "start":
+def handle_events(client, stream, killed_by_user, on_problem, on_start, on_exit, stop):
+    """
+    The body of watch_events(): react to each Docker event of `stream`.
+    Stops quietly when `stop` is set (closing the stream may raise or just end).
+    """
+    try:
+        for event in stream:
+            if stop is not None and stop.is_set():
+                return
+            handle_one_event(client, event, killed_by_user, on_problem, on_start, on_exit)
+    except Exception:
+        if stop is not None and stop.is_set():
+            return      # the stream was closed on purpose
+        raise
+
+
+def handle_one_event(client, event, killed_by_user, on_problem, on_start, on_exit):
+    """
+    React to a single Docker event (see watch_events for the rules).
+    `killed_by_user` is the set of containers a person just stopped or killed.
+    """
+    container_id = event["Actor"]["ID"]
+
+    if event["Action"] == "kill":
+        killed_by_user.add(container_id)
+        return
+
+    if event["Action"] == "oom":
+        handle_oom_event(client, event, on_problem)
+        return
+
+    if event["Action"] == "start":
+        killed_by_user.discard(container_id)
+        on_start(container_id)
+
+    if event["Action"] == "die":
+        if container_id in killed_by_user:
             killed_by_user.discard(container_id)
-            on_start(container_id)
+            return
 
-        if event["Action"] == "die":
-            if container_id in killed_by_user:
-                killed_by_user.discard(container_id)
-                continue
+        exit_code = int(event["Actor"]["Attributes"].get("exitCode", "0"))
+        on_exit(container_id, exit_code)
 
-            exit_code = int(event["Actor"]["Attributes"].get("exitCode", "0"))
-            on_exit(container_id, exit_code)
+    trigger = event_trigger(event)
+    if trigger is None:
+        return
 
-        trigger = event_trigger(event)
-        if trigger is None:
-            continue
+    evidence = get_evidence(client, container_id)
+    if evidence is None:
+        evidence = evidence_from_event(event)
 
-        evidence = get_evidence(client, container_id)
-        if evidence is None:
-            evidence = evidence_from_event(event)
+    if naming.is_sentinel_made(evidence["name"]):
+        return
 
-        on_problem(trigger, evidence)
+    on_problem(trigger, evidence)
 
 
-def scan_failed_starts(on_problem, on_tick):
+def scan_failed_starts(on_problem, on_tick, stop=None):
     """
     Every few seconds, look for containers that never managed to start.
 
@@ -263,10 +323,11 @@ def scan_failed_starts(on_problem, on_tick):
     it opens its own Docker connection.
 
     on_tick(client) is called on every round, for other periodic work.
+    Returns when `stop` (a threading.Event) is set; runs forever when it is None.
     """
     client = docker.from_env()
 
-    while True:
+    while stop is None or not stop.is_set():
         on_tick(client)
 
         filters = {"status": "created"}
@@ -282,4 +343,7 @@ def scan_failed_starts(on_problem, on_tick):
 
             on_problem("failed to start", evidence)
 
-        time.sleep(SCAN_INTERVAL)
+        if stop is None:
+            time.sleep(SCAN_INTERVAL)
+        else:
+            stop.wait(SCAN_INTERVAL)

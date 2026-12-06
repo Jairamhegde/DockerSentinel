@@ -24,12 +24,10 @@ Full Sentinel output is saved to live_test.log.
 
 import io
 import os
-import queue
 import shutil
 import subprocess
 import sys
 import tarfile
-import tempfile
 import threading
 import time
 

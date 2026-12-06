@@ -4,6 +4,7 @@ A lightweight tool that runs on your own computer, watches your Docker container
 
 - Runs locally and needs no server or account. The only thing it sends online is Telegram alerts (only if you set up a bot).
 - Uses one external Python library (`docker`). Recovery uses Ansible (`ansible-playbook`).
+- Also see: [GUI.md](GUI.md) (graphical interface), [database.md](database.md) (storage), and [sentinel/WHAT_IT_HANDLES.md](../sentinel/WHAT_IT_HANDLES.md) (what is fixed automatically and what needs a person).
 - It changes a container only to recover it: restart it, raise its memory limit, or roll it back to the last image that worked. Use `sentinel watch --no-recover` to only diagnose and notify.
 
 ### Workflow
@@ -15,7 +16,7 @@ A lightweight tool that runs on your own computer, watches your Docker container
  4. a container fails           diagnosis: HOW it failed + WHAT changed  ->  ticket
  5. Sentinel decides the fix    restart / raise memory / roll back / needs a human
  6. Ansible runs the fix        sentinel/playbooks/*.yml
- 7. Sentinel checks the result  running fine for 15 s = recovered
+ 7. Sentinel checks the result  running fine for 30 s = recovered
  8. Telegram alerts the users   failed, recovered, failed again after recovery,
                                 cannot be recovered automatically, memory leak
                                 (each user chooses alert types, containers, mute)
@@ -80,7 +81,7 @@ The developer then has to dig through `docker logs` and `docker inspect` and gue
 │              ticket.py ─── prints the ticket in the terminal              │
 │                     │                                                     │
 │                     ▼                                                     │
-│              recovery.py ─ decides the fix ──► automation.py ──► Ansible   │
+│              engine.py ── decides the fix ──► automation.py ──► Ansible   │
 │                     │                          (playbooks/*.yml)          │
 │                     ▼                                                     │
 │              notifier.py ─ Telegram alerts to the registered users        │
@@ -105,13 +106,19 @@ The developer then has to dig through `docker logs` and `docker inspect` and gue
 | `ticket.py` | Draws the ticket in the terminal (colors and a box, plain Python). |
 | `cli.py` | The `sentinel` command and its sub-commands. |
 | `demo.py` | `sentinel demo`, a 10-second self-running demonstration. |
-| `recovery.py` | Decides the recovery action from the diagnosis, and follows each failing container until it recovers or needs a human. |
+| `recovery/engine.py` | Decides the recovery action from the diagnosis, and follows each failing container until it recovers or needs a human. |
 | `automation.py` | Builds the Ansible variables from `docker inspect` and runs the playbooks. |
 | `playbooks/` | `restart.yml`, `raise_memory.yml`, `rollback.yml` (Ansible, `community.docker` collection). |
 | `notifier.py` | Sends Telegram alerts to every user who wants them, through a background queue (standard library only). |
 | `users.py` | Who receives alerts: allowed phone numbers, registration, each user's preferences. |
 | `bot.py` | The Telegram bot: phone-number registration and the `/alerts`, `/containers`, `/mute` commands. |
 | `memory.py` | Memory-leak detection. |
+| `watcher.py` | The monitoring engine used by both `sentinel watch` and `sentinel gui`: starts and stops the threads, restarts a failed one, writes the activity log. |
+| `config.py` | Settings saved from the interface (`config.json`): validation, secrets kept out of the database, applied to the running program. |
+| `interface/api.py` | The local web server for `sentinel gui` (JSON API plus the built page in `interface/static/`). See [GUI.md](GUI.md). |
+| `recovery/archive.py` | Keeps the failed container (renamed, stopped) when a rollback replaces it. |
+| `recovery/preflight.py` | `sentinel try-image`: tests a new image next to the running container, and can replace it if the test passes. |
+| `monitoring/naming.py` | Names of the containers Sentinel keeps or creates itself, which the watchers ignore. |
 
 ---
 
@@ -149,7 +156,7 @@ Env var **values are never stored**, only a short fingerprint (SHA-256 hash). Th
                              │
           ┌──────────────────┼──────────────────────┐
           ▼                  ▼                      ▼
-   runs 15 s fine     exits with code 0       crashes early
+   runs 30 s fine     exits with code 0       crashes early
           │                  │                      │
           ▼                  ▼                      ▼
        "good"             "good"                 "bad"  ──► compare with last "good"
@@ -217,7 +224,7 @@ User actions such as `docker stop`, `docker kill` and `docker rm -f` are **not**
 
 ### 4.5 Automatic recovery (Ansible)
 
-After the diagnosis, `recovery.py` picks **one** action from the root cause and runs it with an Ansible playbook:
+After the diagnosis, `recovery/engine.py` picks **one** action from the root cause and runs it with an Ansible playbook:
 
 | Root cause found | Action | Playbook |
 |---|---|---|
@@ -228,7 +235,7 @@ After the diagnosis, `recovery.py` picks **one** action from the root cause and 
 | Docker's own restart policy (`always`, `on-failure`...) restarts it | Nothing, just watch | - |
 | Needs a human: env var removed or changed, port taken, command not found, missing file or library, crash loop, or 3 attempts used up | No action, **Telegram alert** | - |
 
-After an action, Sentinel waits until the container has been **running fine for 15 seconds** and then reports it as recovered. If it fails again within 10 minutes, that counts as **failed again after recovery** and the next action is chosen (for example rollback after a restart did not help). After 3 attempts it gives up and asks a human.
+After an action, Sentinel waits until the container has been **running fine for 30 seconds** and then reports it as recovered. If it fails again within 10 minutes, that counts as **failed again after recovery** and the next action is chosen (for example rollback after a restart did not help). After 3 attempts it gives up and asks a human.
 
 The playbooks run on this machine (`connection: local`) with the `community.docker` collection, using the same Python as Sentinel. Environment values are passed in a private temporary file that is deleted right after.
 
@@ -239,7 +246,7 @@ Alerts go to every **registered user** who wants them (see "Telegram setup" belo
 | Message | When |
 |---|---|
 | 🔴 failed | every new failure, with the cause and the action Sentinel takes |
-| ✅ recovered | the container runs fine for 15 s after the action |
+| ✅ recovered | the container runs fine for 30 s after the action |
 | ⚠️ failed again after recovery | it fails again within 10 minutes of an action or recovery |
 | 🆘 cannot be recovered automatically | a human has to fix it (with the suggested fix) |
 | 🧠 possible memory leak | memory rose steadily for ~5 minutes and is above 70% of the limit |
@@ -424,7 +431,7 @@ docker run -d --name demo-app demo-app
 docker logs demo-app             # shows "App is running"
 ```
 
-**Wait 15 seconds.** Sentinel saves this as the last good run.
+**Wait 30 seconds.** Sentinel saves this as the last good run.
 
 **Break it.** Delete the line `COPY config.txt .` from the Dockerfile, then:
 ```bash
@@ -465,7 +472,7 @@ Restore `Dockerfile` and `app.sh` to their original versions.
 ### Rules for a smooth demo
 
 - Start `sentinel watch` **before** the first `docker run`.
-- Wait **15 seconds** after the first run, so it's saved as "good".
+- Wait **30 seconds** after the first run, so it's saved as "good".
 - Always use the **same** `--name demo-app`.
 
 ---
@@ -482,7 +489,7 @@ Restore `Dockerfile` and `app.sh` to their original versions.
 | No Telegram messages | Run `sentinel notify-test`. `SENTINEL_TELEGRAM_TOKEN` must be set in the terminal that runs `sentinel watch`, and the user must have pressed Start and shared their number (`sentinel users list` shows `active`). Also check `/status` in the bot: alert types, containers, mute. |
 | Bot says the number is not allowed | Add it with the country code: `sentinel users add +<country><number>`. |
 | `[bot] another program is reading this bot's messages` | Only one `sentinel watch` can use a bot at a time. Stop the other one. |
-| Ticket appears, but without "what changed" | The first run did not run for 15 s while `sentinel watch` was running, or the container name was different. |
+| Ticket appears, but without "what changed" | The first run did not run for 30 s while `sentinel watch` was running, or the container name was different. |
 
 ---
 
@@ -532,8 +539,34 @@ who signed up (plus the phone-number users from `sentinel users`). Nothing is ha
 
 | Setting (environment variable) | Default | Meaning |
 |---|---|---|
+| `SENTINEL_DB` | `~/.docker-sentinel/sentinel.db` | Database file. In Docker, put it on a mounted volume so it survives the container. |
+| `SENTINEL_RETENTION_DAYS` | 0 (keep forever) | Only if you set it above 0: tickets and snapshots older than this many days are deleted daily while `watch` runs. The newest good snapshot of each app is always kept. |
+| `SENTINEL_STABLE_SECONDS` | 30 | How long a container must run healthy before it is saved as "good" (rollback target) and a recovery counts as successful. |
 | `SENTINEL_INCIDENT_MINUTES` | 10 | A failure within this time of the previous one is the same incident ("failed again", max 3 repair attempts). |
 | `SENTINEL_CRASH_THRESHOLD` | 5 | More crashes than this within the crash period: Sentinel stops repairing and alerts the owner at once ("is crashing too often"). |
 | `SENTINEL_CRASH_PERIOD_MINUTES` | 60 | The period the crash threshold counts over. |
 
 Example for a quick live demo: `SENTINEL_INCIDENT_MINUTES=0.5 SENTINEL_CRASH_THRESHOLD=2 SENTINEL_CRASH_PERIOD_MINUTES=10 python3 -m sentinel watch`
+
+---
+
+## Database care
+
+The SQLite file is opened in WAL mode with a 10 s lock timeout, so the watcher, web page, bot and recovery workers can write at the same time. The schema is versioned (`PRAGMA user_version`): new versions of Sentinel upgrade an existing database automatically and first save a copy as `<file>.before-v<N>`. The file is readable by its owner only, because it holds sign-up tokens.
+
+```bash
+sentinel db check              # schema version, size, integrity, row counts
+sentinel db prune --days 14    # delete data older than 14 days, on request
+sentinel db truncate --all     # clear tickets + snapshots (asks first, saves a backup; --everything also clears users)
+sentinel db backup [file]      # consistent copy, safe while 'watch' is running
+```
+
+### Keeping the data permanently
+
+Nothing is deleted automatically: tickets and snapshots stay until you run `sentinel db truncate` (or `prune`). To make sure every run uses the same file, set the path once and use it everywhere (watch, web, history):
+
+```bash
+echo 'export SENTINEL_DB="$HOME/.docker-sentinel/sentinel.db"' >> ~/.bashrc
+```
+
+Running under `sudo`, systemd or Docker changes `HOME`, which silently means a different, empty database. Set `SENTINEL_DB` explicitly there; for Docker mount a volume, e.g. `-v sentinel-data:/data -e SENTINEL_DB=/data/sentinel.db`. `sentinel db check` always shows which file is in use, and `watch` warns if it is in `/tmp`.

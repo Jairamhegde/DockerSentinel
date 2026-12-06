@@ -7,7 +7,6 @@ variables. Pure logic only: no Docker, no Ansible, no network needed.
 
 import os
 import sys
-import types
 import unittest
 from datetime import datetime, timedelta
 

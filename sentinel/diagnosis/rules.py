@@ -11,6 +11,7 @@ This file only does logic - it never talks to Docker and never prints,
 so any front end (terminal, TUI, notifications) can reuse it.
 """
 
+import difflib
 import re
 import shlex
 
@@ -416,6 +417,112 @@ def check_image_pull(evidence):
     return [make_finding(cause, fix, pull_command)]
 
 
+# -- a program the container tries to run is not installed in the image ---------
+
+# Docker's own message:   exec: "python": executable file not found in $PATH
+_EXEC_NOT_FOUND = re.compile(r'exec: "([^"]+)": executable file not found')
+# A shell's message:      /bin/sh: python: not found   |   bash: python: command not found
+_SHELL_NOT_FOUND = re.compile(r"(?:^|[\s:/])(?:ba|da|a|z)?sh: (?:\d+: )?([^\s:]+): (?:command )?not found", re.MULTILINE)
+# Only plain program names are used in advice: the text comes from the container's logs,
+# which the app controls, and the advice contains a command the user may copy and paste.
+_PLAIN_PROGRAM = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.+-]{0,63}$")
+
+# program -> (what it is, base image to use instead, Debian/Ubuntu install, Alpine install, names to look for)
+PROGRAM_HELP = {
+    "python": ("Python", "python:3.12-slim", "apt-get update && apt-get install -y --no-install-recommends python3 python3-pip && rm -rf /var/lib/apt/lists/*",
+               "apk add --no-cache python3 py3-pip", ["python", "python3"]),
+    "node": ("Node.js", "node:20-slim", "apt-get update && apt-get install -y --no-install-recommends nodejs npm && rm -rf /var/lib/apt/lists/*",
+             "apk add --no-cache nodejs npm", ["node", "nodejs"]),
+    "java": ("Java", "eclipse-temurin:21-jre", "apt-get update && apt-get install -y --no-install-recommends default-jre-headless && rm -rf /var/lib/apt/lists/*",
+             "apk add --no-cache openjdk21-jre-headless", ["java"]),
+    "bash": ("bash", "", "apt-get update && apt-get install -y --no-install-recommends bash && rm -rf /var/lib/apt/lists/*",
+             "apk add --no-cache bash", ["bash"]),
+}
+PROGRAM_FAMILY = {"python": "python", "python3": "python", "pip": "python", "pip3": "python",
+                  "node": "node", "nodejs": "node", "npm": "node", "npx": "node", "yarn": "node",
+                  "java": "java", "bash": "bash"}
+
+
+# Programs people commonly start containers with; used to suggest "did you mean ...?" for typos.
+COMMON_PROGRAMS = ["sh", "bash", "python", "python3", "node", "npm", "java", "sleep", "echo", "cat", "nginx",
+                   "tail", "ls", "ping", "php", "ruby", "go", "pip", "gunicorn", "uvicorn", "flask", "redis-server"]
+
+
+def suggest_program(name):
+    """
+    The common program `name` is probably a typo of ("shh" -> "sh", "pyhton" -> "python"),
+    or None. A name that is itself a common program is never "corrected".
+    """
+    if name in COMMON_PROGRAMS:
+        return None
+    close = difflib.get_close_matches(name, COMMON_PROGRAMS, n=1, cutoff=0.75)
+    return close[0] if close else None
+
+
+def find_missing_program(text):
+    """
+    Find the program a container tried to start but that is not in the image.
+    Returns its name (like "python"), or None when the text does not say so
+    or the name is not a plain program name.
+    """
+    match = _EXEC_NOT_FOUND.search(text) or _SHELL_NOT_FOUND.search(text)
+    if match is None:
+        return None
+
+    name = match.group(1)
+    if not _PLAIN_PROGRAM.match(name):
+        return None
+    return name
+
+
+def check_missing_program(evidence):
+    """
+    Explains "executable file not found" / "<program>: not found" precisely:
+    which program is missing and the exact Dockerfile line that adds it.
+    """
+    program = find_missing_program(get_text(evidence))
+    if program is None:
+        return []
+
+    image = str(evidence.get("image") or "")
+    family = PROGRAM_FAMILY.get(program)
+    if family is not None:
+        kind, base, debian, alpine, probes = PROGRAM_HELP[family]
+    else:
+        kind, base, debian, alpine, probes = program, "", "", "", [program]
+
+    lookup = "command -v " + " ".join(shlex.quote(name) for name in probes) + ' || echo "not installed"'
+    command = ("docker run --rm --entrypoint sh " + shlex.quote(image or "IMAGE") +
+               " -c " + shlex.quote(lookup))
+
+    cause = ("The image has no '" + program + "' program, so the container could not start. "
+             "The start command runs '" + program + "' but it is not installed (or not on the PATH) in this image.")
+
+    advice = []
+    guess = suggest_program(program)
+    if guess is not None:
+        # Most likely a typo: keep the advice short and about the spelling.
+        advice.append("Did you mean '" + guess + "'? Check the spelling of CMD / ENTRYPOINT, or of the command you "
+                      "typed after the image name. Docker options (-d, -p, --name) must come BEFORE the image name; "
+                      "everything after it is the command to run.")
+    elif family is not None:
+        if program == "python":
+            advice.append("Many images only ship 'python3', not 'python': if the check below finds python3, "
+                          "change the command to python3.")
+        advice.append("Fix it in the Dockerfile, not inside the running container.")
+        if base:
+            advice.append("(1) Use a base image that already has " + kind + ": FROM " + base + ".")
+        advice.append("(2) Or install it. Debian/Ubuntu: RUN " + debian + "  Alpine: RUN " + alpine + ".")
+    else:
+        advice.append("Fix it in the Dockerfile, not inside the running container: install '" + program +
+                      "' (apt-get install or apk add) or use a base image that includes it. If you typed "
+                      "'docker run ... IMAGE " + program + "', remember that Docker options (-d, -p, --name) must "
+                      "come BEFORE the image name; everything after it is the command to run.")
+    advice.append("To see what the image has installed:")
+
+    return [make_finding(cause, " ".join(advice), command)]
+
+
 def check_exit_code(evidence):
     """
     The exit code tells us HOW the container died.
@@ -454,7 +561,7 @@ def check_exit_code(evidence):
             "docker events --since 1h --until 0s --filter container=" + shlex.quote(str(evidence["name"])),
         ))
 
-    if exit_code == 127:
+    if exit_code == 127 and find_missing_program(get_text(evidence)) is None:
         findings.append(make_finding(
             "The command the container tries to run does not exist inside the image.",
             "Check the spelling of CMD / ENTRYPOINT. Docker options like -d must come BEFORE the image name. "
@@ -644,6 +751,7 @@ def diagnose(evidence):
     "generic" so it can be dropped when a better explanation exists.
     """
     findings = []
+    findings.extend(check_missing_program(evidence))
     findings.extend(check_exit_code(evidence))
     findings.extend(check_messages(evidence))
     findings.extend(check_environment(evidence))

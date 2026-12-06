@@ -7,7 +7,7 @@ worked?" can be answered when something fails.
 Life of a snapshot:
 
     container starts      -> snapshot saved as "candidate"
-    runs 15+ seconds OK   -> "good"   (healthy, if it has a health check)
+    runs 30+ seconds OK   -> "good"   (healthy, if it has a health check)
     exits with 0 / 143    -> "good"   (finished normally, or stopped by the user)
     crashes before that   -> "bad"
 
@@ -15,6 +15,7 @@ When a container fails, its settings are compared with the last "good"
 snapshot of the same app.
 """
 
+import os
 from datetime import datetime
 
 import re
@@ -22,12 +23,14 @@ import re
 import docker
 
 from sentinel.diagnosis import changes
-from sentinel.monitoring import collector
+from sentinel.monitoring import collector, naming
 from sentinel.diagnosis import rules
 from sentinel.storage import store
 
 
-GOOD_AFTER_SECONDS = 15
+# How long a container must run (and be healthy) before its image is trusted as
+# the "good" version to roll back to. SENTINEL_STABLE_SECONDS overrides it.
+GOOD_AFTER_SECONDS = float(os.environ.get("SENTINEL_STABLE_SECONDS") or 30)
 
 
 def record_start(client, container_id):
@@ -38,6 +41,9 @@ def record_start(client, container_id):
         container = client.containers.get(container_id)
     except docker.errors.NotFound:
         return
+
+    if naming.is_sentinel_made(container.name):
+        return      # a kept or test container is not one of the user's apps
 
     key = changes.app_key(container.attrs)
     build = collector.get_build_steps(client, container.attrs["Image"])

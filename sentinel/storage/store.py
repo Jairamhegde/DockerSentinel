@@ -7,51 +7,150 @@ remembered even after the container is removed or Sentinel restarts.
 Database file: ~/.docker-sentinel/sentinel.db
 (can be changed with the SENTINEL_DB environment variable)
 
-Two tables:
+Tables:
   diagnoses  one row per problem (a "ticket").
              The same failure is never saved twice: a container + the time
              it stopped + the trigger together are UNIQUE.
   snapshots  one row per container run: its flattened settings and whether
              that run was "candidate" (just started), "good" or "bad".
              Used to answer "what changed since it last worked?".
+  subscribers, users, settings   who gets alerts (see accounts/)
+
+The schema is versioned (MIGRATIONS below), old data can be pruned (prune) and the
+file can be copied while running (backup, check). Nothing is deleted unless
+the owner asks for it (retention setting, prune, truncate).
 """
 
 import json
 import os
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timedelta
 
 
-DEFAULT_DB_PATH = os.path.join(os.path.expanduser("~"), ".docker-sentinel", "sentinel.db")
+def default_data_dir():
+    """
+    The folder where Sentinel keeps its files when nothing else is configured.
 
-CREATE_TABLE = """
-CREATE TABLE IF NOT EXISTS diagnoses (
-    id             INTEGER PRIMARY KEY AUTOINCREMENT,
-    detected_at    TEXT NOT NULL,
-    container_id   TEXT NOT NULL,
-    container_name TEXT NOT NULL,
-    image          TEXT NOT NULL,
-    trigger        TEXT NOT NULL,
-    exit_code      INTEGER NOT NULL,
-    oom_killed     INTEGER NOT NULL,
-    error          TEXT NOT NULL,
-    finished_at    TEXT NOT NULL,
-    findings       TEXT NOT NULL,
-    logs           TEXT NOT NULL,
-    UNIQUE (container_id, finished_at, trigger)
-)
-"""
+    Linux and macOS keep the long-standing "~/.docker-sentinel". Windows uses the
+    per-user application data folder (%LOCALAPPDATA%\\DockerSentinel), which is
+    where Windows programs are expected to store their data.
+    """
+    if os.name == "nt":
+        base = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Local")
+        return os.path.join(base, "DockerSentinel")
+    return os.path.join(os.path.expanduser("~"), ".docker-sentinel")
 
-CREATE_SNAPSHOTS_TABLE = """
-CREATE TABLE IF NOT EXISTS snapshots (
-    id           INTEGER PRIMARY KEY AUTOINCREMENT,
-    app_key      TEXT NOT NULL,
-    container_id TEXT NOT NULL UNIQUE,
-    taken_at     TEXT NOT NULL,
-    status       TEXT NOT NULL,
-    data         TEXT NOT NULL
-)
-"""
+
+DEFAULT_DB_PATH = os.path.join(default_data_dir(), "sentinel.db")
+
+# The activity log (table "events") is a rolling log: only the newest rows are
+# kept, so a noisy container can never fill the disk. Tickets are never capped.
+MAX_EVENTS = 20000
+
+# How long old data is kept (days). 0 = forever: nothing is ever deleted
+# automatically. Data is only removed when SENTINEL_RETENTION_DAYS is set on
+# purpose, or by hand with "sentinel db prune" / "sentinel db truncate".
+DEFAULT_RETENTION_DAYS = 0
+
+# Schema migrations, applied in order. The database remembers how many were
+# applied in "PRAGMA user_version". NEVER edit an entry that was released:
+# add a new one at the end instead. Every entry is a list of SQL statements.
+MIGRATIONS = [
+    # 1: the original schema (also creates the account tables, so that every
+    #    table of the database is defined in this one place).
+    [
+        """
+        CREATE TABLE IF NOT EXISTS diagnoses (
+            id             INTEGER PRIMARY KEY AUTOINCREMENT,
+            detected_at    TEXT NOT NULL,
+            container_id   TEXT NOT NULL,
+            container_name TEXT NOT NULL,
+            image          TEXT NOT NULL,
+            trigger        TEXT NOT NULL,
+            exit_code      INTEGER NOT NULL,
+            oom_killed     INTEGER NOT NULL,
+            error          TEXT NOT NULL,
+            finished_at    TEXT NOT NULL,
+            findings       TEXT NOT NULL,
+            logs           TEXT NOT NULL,
+            UNIQUE (container_id, finished_at, trigger)
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS snapshots (
+            id           INTEGER PRIMARY KEY AUTOINCREMENT,
+            app_key      TEXT NOT NULL,
+            container_id TEXT NOT NULL UNIQUE,
+            taken_at     TEXT NOT NULL,
+            status       TEXT NOT NULL,
+            data         TEXT NOT NULL
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS subscribers (
+            id            INTEGER PRIMARY KEY AUTOINCREMENT,
+            name          TEXT NOT NULL,
+            email         TEXT NOT NULL UNIQUE,
+            want_telegram INTEGER NOT NULL,
+            token         TEXT NOT NULL UNIQUE,
+            chat_id       INTEGER UNIQUE,
+            active        INTEGER NOT NULL DEFAULT 1,
+            created_at    TEXT NOT NULL
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS users (
+            phone         TEXT PRIMARY KEY,
+            name          TEXT NOT NULL,
+            role          TEXT NOT NULL,
+            status        TEXT NOT NULL,
+            chat_id       INTEGER UNIQUE,
+            telegram_name TEXT NOT NULL DEFAULT '',
+            alert_types   TEXT NOT NULL,
+            containers    TEXT,
+            muted_until   TEXT,
+            added_at      TEXT NOT NULL,
+            registered_at TEXT
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS settings (
+            key   TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        )
+        """,
+    ],
+    # 2: indexes for the lookups done on every failure and by "history".
+    [
+        "CREATE INDEX IF NOT EXISTS idx_snapshots_app ON snapshots (app_key, status, taken_at)",
+        "CREATE INDEX IF NOT EXISTS idx_diagnoses_detected ON diagnoses (detected_at)",
+    ],
+    # 3: what Sentinel did (recovery attempts and their outcome) and a rolling
+    #    activity log. Both are shown in the desktop / web interface.
+    [
+        """
+        CREATE TABLE IF NOT EXISTS actions (
+            id        INTEGER PRIMARY KEY AUTOINCREMENT,
+            at        TEXT NOT NULL,
+            container TEXT NOT NULL,
+            action    TEXT NOT NULL,
+            attempt   INTEGER NOT NULL DEFAULT 0,
+            result    TEXT NOT NULL,
+            detail    TEXT NOT NULL DEFAULT ''
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_actions_at ON actions (at)",
+        """
+        CREATE TABLE IF NOT EXISTS events (
+            id      INTEGER PRIMARY KEY AUTOINCREMENT,
+            at      TEXT NOT NULL,
+            level   TEXT NOT NULL,
+            source  TEXT NOT NULL,
+            message TEXT NOT NULL
+        )
+        """,
+    ],
+]
 
 
 def get_db_path():
@@ -63,18 +162,272 @@ def get_db_path():
 
 def connect():
     """
-    Open the database, creating the folder and table the first time.
+    Open the database, creating the folder the first time and bringing the
+    schema up to date.
+
+    Settings that make it safe for several threads (watcher, web page, bot,
+    recovery workers) to use it at the same time:
+      - WAL journal: readers do not block the writer, and the reverse
+      - busy timeout: wait up to 10 s for a lock instead of failing at once
     """
     path = get_db_path()
     folder = os.path.dirname(path)
-    os.makedirs(folder, exist_ok=True)
+    if folder != "":
+        os.makedirs(folder, exist_ok=True)
 
-    connection = sqlite3.connect(path)
+    is_new_file = not os.path.exists(path)
+    connection = sqlite3.connect(path, timeout=10)
     connection.row_factory = sqlite3.Row
-    connection.execute(CREATE_TABLE)
-    connection.execute(CREATE_SNAPSHOTS_TABLE)
+    connection.execute("PRAGMA busy_timeout = 10000")
+    try:
+        connection.execute("PRAGMA journal_mode = WAL")
+    except sqlite3.DatabaseError:
+        pass    # some file systems (network drives) cannot do WAL: keep the default
+    connection.execute("PRAGMA synchronous = NORMAL")
+    connection.execute("PRAGMA foreign_keys = ON")
+
+    if is_new_file:
+        try:
+            os.chmod(path, 0o600)   # it holds sign-up tokens: only the owner reads it
+        except OSError:
+            pass
+
+    try:
+        migrate(connection, None if is_new_file else path)   # a brand-new file has nothing to protect
+    except Exception:
+        connection.close()
+        raise
 
     return connection
+
+
+def schema_version(connection):
+    return connection.execute("PRAGMA user_version").fetchone()[0]
+
+
+def migrate(connection, path=None):
+    """
+    Apply every migration the database has not had yet.
+
+    Each one runs in its own transaction, so a failure leaves the database
+    at the last complete version. Before changing a database that already
+    has data, a copy is saved next to it as "<file>.before-v<N>".
+    """
+    if schema_version(connection) >= len(MIGRATIONS):
+        return
+
+    old_isolation = connection.isolation_level
+    connection.isolation_level = None       # we control BEGIN / COMMIT ourselves
+    try:
+        while True:
+            connection.execute("BEGIN IMMEDIATE")   # one process migrates at a time
+            version = schema_version(connection)
+            if version >= len(MIGRATIONS):
+                connection.execute("COMMIT")
+                return
+
+            if version > 0 and path is not None:
+                copy_before_migration(path, version + 1)
+
+            try:
+                for statement in MIGRATIONS[version]:
+                    connection.execute(statement)
+                connection.execute("PRAGMA user_version = " + str(version + 1))
+                connection.execute("COMMIT")
+            except Exception:
+                connection.execute("ROLLBACK")
+                raise
+    finally:
+        connection.isolation_level = old_isolation
+
+
+def copy_before_migration(path, new_version):
+    backup = path + ".before-v" + str(new_version)
+    if os.path.exists(backup):
+        return
+    try:
+        source = sqlite3.connect(path)
+        target = sqlite3.connect(backup)
+        try:
+            source.backup(target)       # consistent copy, also when a WAL file exists
+        finally:
+            target.close()
+            source.close()
+        os.chmod(backup, 0o600)
+    except (OSError, sqlite3.Error):
+        pass    # a missing safety copy must not stop the program from starting
+
+
+def retention_days():
+    text = os.environ.get("SENTINEL_RETENTION_DAYS")
+    if text is None or text.strip() == "":
+        return DEFAULT_RETENTION_DAYS
+    try:
+        return int(text)
+    except ValueError:
+        return DEFAULT_RETENTION_DAYS
+
+
+def prune(days=None, now=None):
+    """
+    Delete old data so the database does not grow forever.
+
+      - diagnoses older than `days`
+      - candidate / bad snapshots older than `days`
+      - good snapshots older than `days`, EXCEPT the newest good one of each
+        app: that is what a rollback goes back to, however old it is
+
+    Returns how many rows were removed: {"diagnoses": n, "snapshots": n}.
+    days <= 0 means "keep everything".
+    """
+    if days is None:
+        days = retention_days()
+    if days <= 0:
+        return {"diagnoses": 0, "snapshots": 0}
+
+    if now is None:
+        now = datetime.now()
+    cutoff = (now - timedelta(days=days)).isoformat(timespec="seconds")
+
+    connection = connect()
+
+    diagnoses = connection.execute("DELETE FROM diagnoses WHERE detected_at < ?", (cutoff,)).rowcount
+    connection.execute("DELETE FROM actions WHERE at < ?", (cutoff,))
+    connection.execute("DELETE FROM events WHERE at < ?", (cutoff,))
+    snapshots = connection.execute(
+        """
+        DELETE FROM snapshots
+        WHERE taken_at < ?
+          AND NOT (
+              status = 'good'
+              AND NOT EXISTS (
+                  SELECT 1 FROM snapshots AS later
+                  WHERE later.app_key = snapshots.app_key AND later.status = 'good'
+                    AND (later.taken_at > snapshots.taken_at
+                         OR (later.taken_at = snapshots.taken_at AND later.id > snapshots.id))
+              )
+          )
+        """,
+        (cutoff,),
+    ).rowcount
+    connection.commit()
+
+    if diagnoses + snapshots > 0:
+        connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")   # give the space back
+    connection.close()
+
+    return {"diagnoses": diagnoses, "snapshots": snapshots}
+
+
+def truncate(tickets=True, snapshots=True, accounts=False):
+    """
+    Delete data on purpose (the only way to clear the database besides prune).
+    Ticket / snapshot numbering starts again from 1 for the cleared tables.
+    accounts=True also clears users, subscribers and settings.
+    Clearing tickets also clears the recovery actions and the activity log.
+
+    Returns the number of rows removed per table.
+    """
+    tables = []
+    if tickets:
+        # The recovery history and the activity log belong to the tickets.
+        tables += ["diagnoses", "actions", "events"]
+    if snapshots:
+        tables.append("snapshots")
+    if accounts:
+        tables += ["subscribers", "users", "settings"]
+
+    connection = connect()
+    removed = {}
+    for table in tables:
+        removed[table] = connection.execute("DELETE FROM " + table).rowcount
+        connection.execute("DELETE FROM sqlite_sequence WHERE name = ?", (table,))
+    connection.commit()
+    connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    connection.close()
+
+    return removed
+
+
+def path_warning():
+    """
+    A warning text if the database is somewhere it will not last, else None.
+    """
+    path = os.path.abspath(get_db_path())
+    for temporary in ("/tmp/", "/var/tmp/", "/dev/shm/"):
+        if path.startswith(temporary):
+            return "The database is in " + temporary.rstrip("/") + ", which is cleared on reboot: " + path
+    folder = os.path.dirname(path)
+    if os.path.isdir(folder) and not os.access(folder, os.W_OK):
+        return "The database folder is not writable: " + folder
+    return None
+
+
+def backup(destination=None):
+    """
+    Copy the whole database to a new file, safely while Sentinel is running
+    (SQLite's online backup). Returns the path of the copy. An existing file
+    is never overwritten.
+    """
+    if destination is None:
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        destination = get_db_path() + ".backup-" + stamp
+    if os.path.exists(destination):
+        raise FileExistsError(destination + " already exists")
+
+    folder = os.path.dirname(destination)
+    if folder != "":
+        os.makedirs(folder, exist_ok=True)
+
+    source = connect()
+    target = sqlite3.connect(destination)
+    try:
+        source.backup(target)
+    finally:
+        target.close()
+        source.close()
+
+    os.chmod(destination, 0o600)    # the copy holds sign-up tokens too
+    return destination
+
+
+def info():
+    """
+    The cheap part of check(): path, size and schema version only. Used by
+    the interface's status page, which asks every few seconds (the full
+    integrity check reads the whole file and is too slow for that).
+    """
+    connection = connect()
+    version = schema_version(connection)
+    connection.close()
+
+    path = get_db_path()
+    return {"path": path, "size": os.path.getsize(path), "version": version, "latest": len(MIGRATIONS)}
+
+
+def check():
+    """
+    Health report of the database: {"path", "size", "version", "journal_mode",
+    "integrity", "rows": {table: count}}. "integrity" is "ok" when healthy.
+    """
+    connection = connect()
+
+    rows = {}
+    for table in ("diagnoses", "snapshots", "actions", "events", "subscribers", "users"):
+        rows[table] = connection.execute("SELECT COUNT(*) FROM " + table).fetchone()[0]
+
+    path = get_db_path()
+    report = {
+        "path": path,
+        "size": os.path.getsize(path),
+        "version": schema_version(connection),
+        "journal_mode": connection.execute("PRAGMA journal_mode").fetchone()[0],
+        "integrity": connection.execute("PRAGMA integrity_check").fetchone()[0],
+        "rows": rows,
+    }
+
+    connection.close()
+    return report
 
 
 def save_diagnosis(trigger, evidence, findings):
@@ -168,6 +521,83 @@ def load_history(limit):
     connection.close()
 
     return history
+
+
+def get_ticket(ticket_id):
+    """
+    One saved diagnosis by its ticket number, or None. Same shape as the items
+    of load_history() (findings already decoded).
+    """
+    connection = connect()
+    row = connection.execute("SELECT * FROM diagnoses WHERE id = ?", (ticket_id,)).fetchone()
+    connection.close()
+
+    if row is None:
+        return None
+
+    ticket = dict(row)
+    ticket["findings"] = json.loads(ticket["findings"])
+    return ticket
+
+
+def save_action(container, action, result, attempt=0, detail=""):
+    """
+    Record one thing Sentinel did (or decided) about a container.
+
+      action   restart, raise_memory, rollback, retry_pull, or "incident" for
+               an outcome that is not a playbook (recovered, gave up, ...)
+      result   ok, failed, recovered, gave_up or suggested
+      attempt  1, 2, 3 ... within the incident (0 when it does not apply)
+      detail   a short human readable sentence
+    """
+    connection = connect()
+    connection.execute(
+        "INSERT INTO actions (at, container, action, attempt, result, detail) VALUES (?, ?, ?, ?, ?, ?)",
+        (datetime.now().isoformat(timespec="seconds"), container, action, attempt, result, detail[:1000]),
+    )
+    connection.commit()
+    connection.close()
+
+
+def load_actions(limit=100):
+    """
+    The most recent recovery actions, newest first, as a list of dictionaries.
+    """
+    connection = connect()
+    rows = connection.execute("SELECT * FROM actions ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+    connection.close()
+
+    return [dict(row) for row in rows]
+
+
+def save_event(level, source, message):
+    """
+    Append one line to the activity log (level: info, warning, error, ticket,
+    alert). Only the newest MAX_EVENTS lines are kept.
+    """
+    connection = connect()
+    cursor = connection.execute(
+        "INSERT INTO events (at, level, source, message) VALUES (?, ?, ?, ?)",
+        (datetime.now().isoformat(timespec="seconds"), level, source, message[:2000]),
+    )
+    connection.execute("DELETE FROM events WHERE id <= ?", (cursor.lastrowid - MAX_EVENTS,))
+    connection.commit()
+    connection.close()
+
+
+def load_events(limit=200, after_id=0):
+    """
+    Activity log lines with an id above `after_id`, newest first (at most
+    `limit`). The interface passes the highest id it already has to get only
+    the new lines.
+    """
+    connection = connect()
+    rows = connection.execute(
+        "SELECT * FROM events WHERE id > ? ORDER BY id DESC LIMIT ?", (after_id, limit)
+    ).fetchall()
+    connection.close()
+
+    return [dict(row) for row in rows]
 
 
 def save_snapshot(app_key, container_id, data):

@@ -145,6 +145,17 @@ class Notifier:
         if self.webhook_enabled:
             threading.Thread(target=self.webhook_loop, daemon=True).start()
 
+    def close(self):
+        """
+        Stop the background sending threads after they have sent everything
+        that is already queued. Call it when the Notifier is not needed any
+        more (for example when monitoring is stopped in the interface), so
+        threads do not pile up.
+        """
+        self.outbox.put(None)
+        self.mailbox.put(None)
+        self.webhook_box.put(None)
+
     def notify(self, kind, title, lines, container=None):
         text = format_message(kind, title, lines)
 
@@ -216,7 +227,10 @@ class Notifier:
 
     def mail_loop(self):
         while True:
-            address, subject, body = self.mailbox.get()
+            item = self.mailbox.get()
+            if item is None:
+                return      # close() was called
+            address, subject, body = item
             try:
                 mailer.send_email(address, subject, body)
             except Exception as error:
@@ -229,7 +243,10 @@ class Notifier:
         still sent.
         """
         while True:
-            payload, tries = self.webhook_box.get()
+            item = self.webhook_box.get()
+            if item is None:
+                return      # close() was called
+            payload, tries = item
 
             try:
                 webhook.send(payload)
@@ -261,7 +278,10 @@ class Notifier:
 
     def send_loop(self):
         while True:
-            chat_id, text, tries = self.outbox.get()
+            item = self.outbox.get()
+            if item is None:
+                return      # close() was called
+            chat_id, text, tries = item
             try:
                 send_message(chat_id, text)
             except TelegramError as error:

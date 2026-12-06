@@ -57,15 +57,23 @@ sentinel watch                 # watch, diagnose, recover, notify (main mode)
 sentinel watch --no-recover    # diagnose and notify only; never touches containers
 sentinel check                 # check all containers once
 sentinel history -n 10         # last 10 saved tickets
+sentinel gui                   # graphical interface in your browser (no terminal commands needed afterwards)
 ```
+
+### Graphical interface
+
+`sentinel gui` starts a small local web page and opens it in your browser (it prints a private link; only your computer can reach it). From there you can start or stop monitoring (monitor-only or automatic recovery), see containers, problems with their fix, the recovery history and the activity log, manage Telegram users, change settings (alert tokens, limits) and back up or clean the database. Monitoring keeps running while the page is closed, as long as the `sentinel gui` window is open. More: [docs/GUI.md](docs/GUI.md).
 
 | Command | Purpose |
 |---|---|
 | `sentinel users add +91... --name N [--admin]` / `list` / `remove <phone>` | Manage who may receive Telegram alerts |
 | `sentinel notify-test` | Check the Telegram setup and send a test message |
 | `sentinel web` | Local sign-up page (http://localhost:8080) |
+| `sentinel gui [--start] [--no-recover] [--port N] [--no-browser]` | The graphical interface |
+| `sentinel try-image IMAGE --container NAME [--replace]` | Test a new image next to the running container before using it ([details](sentinel/WHAT_IT_HANDLES.md)) |
+| `sentinel db check` / `backup` / `prune --days N` / `truncate --all` | Look after the database ([docs/database.md](docs/database.md)) |
 
-Tickets are stored in `~/.docker-sentinel/sentinel.db`.
+Tickets are stored in `~/.docker-sentinel/sentinel.db` (Windows: `%LOCALAPPDATA%\\DockerSentinel`) and kept until you remove them.
 
 ### Telegram alerts (optional)
 
@@ -74,6 +82,8 @@ Tickets are stored in `~/.docker-sentinel/sentinel.db`.
 3. Run `sentinel watch`. Each user opens the printed bot link, presses **Start**, shares their phone number, then uses `/alerts`, `/containers`, `/mute 2h`.
 
 Without a token, alerts are printed in the terminal only.
+
+**What it handles:** which failures it fixes by itself and which it only reports: [sentinel/WHAT_IT_HANDLES.md](sentinel/WHAT_IT_HANDLES.md).
 
 ## Tech stack
 
@@ -90,7 +100,7 @@ Python 3.9+ (standard library plus the `docker` SDK) · Docker Engine API · Ans
                                    │
                     store.py (SQLite) + ticket.py     saves and prints the ticket
                                    │
-                              recovery.py    picks one fix from the root cause
+                              engine.py      picks one fix from the root cause
                                    │
                             automation.py ──► Ansible playbooks (restart / raise_memory / rollback)
                                    │
@@ -100,24 +110,27 @@ Python 3.9+ (standard library plus the `docker` SDK) · Docker Engine API · Ans
 ```
 sentinel/
   cli.py  envfile.py      the `sentinel` command, .env settings
+  watcher.py  config.py   the start/stop-able monitoring engine, settings saved from the interface
   monitoring/             collector, tracker, memory
   diagnosis/              rules, changes
   recovery/               engine, automation, playbooks/
   notifications/          notifier, mailer, webhook, bot
   accounts/               users, subscribers
   storage/                store (SQLite)
-  interface/              ticket, web, demo
+  interface/              ticket, web, demo, api (+ static/: the built interface)
+frontend/                 source of the interface (React + Vite); see frontend/README.md
 ```
 
 Sentinel is a normal Docker client: it doesn't sit between you and Docker, so Docker keeps working if Sentinel stops. Env var **values are never stored**, only SHA-256 fingerprints.
 
-More detail (algorithm, recovery table, alerts, live tests): [docs/DETAILS.md](docs/DETAILS.md) · demo walkthrough: [docs/DEMO.md](docs/DEMO.md).
+More detail (algorithm, recovery table, alerts, live tests): [docs/DETAILS.md](docs/DETAILS.md) · demo walkthrough: [docs/DEMO.md](docs/DEMO.md) · database schema: [docs/database.md](docs/database.md).
 
 ## Development
 
 ```bash
 pip install -r requirements-dev.txt && pip install -e .
 python -m pytest
+cd frontend && npm install && npm test && npm run build   # only when changing the interface
 ```
 
 ## License

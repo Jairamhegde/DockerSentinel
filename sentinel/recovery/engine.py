@@ -33,13 +33,17 @@ import threading
 from datetime import datetime, timedelta
 
 from sentinel.diagnosis import changes, rules
+from sentinel.monitoring import tracker
+from sentinel.recovery import archive
+from sentinel.storage import store
 
 
 MAX_ATTEMPTS = 3
 MAX_MEMORY_RAISES = 2
 MAX_PULL_RETRIES = 2
 MEMORY_FACTOR = 1.5
-RECOVERED_AFTER = 15
+# Same stability window as the tracker uses for "good" (SENTINEL_STABLE_SECONDS).
+RECOVERED_AFTER = tracker.GOOD_AFTER_SECONDS
 # A failure within this time of the previous one belongs to the same incident
 # ("failed again", attempts keep counting). Later failures start a new incident.
 # SENTINEL_INCIDENT_MINUTES shortens it, e.g. for a live demo.
@@ -306,6 +310,7 @@ class Incident:
         self.waiting = False
         self.recovered_at = None
         self.gave_up_at = None
+        self.kept = None            # name of the failed container kept for debugging after a rollback
 
 
 class RecoveryManager:
@@ -322,15 +327,37 @@ class RecoveryManager:
         self.lock = threading.Lock()
         self.jobs = queue.Queue()
         self.client = None
+        self.stop_event = threading.Event()     # set by stop(): the worker thread ends
 
     def notify(self, container, kind, title, lines):
         self.notifier.notify(kind, title, lines, container=container)
 
+    def record(self, container, action, result, attempt=0, detail=""):
+        """
+        Save what Sentinel did to the database, so the interface can show the
+        recovery history. A database problem must never stop a recovery, so
+        errors are only printed.
+        """
+        try:
+            store.save_action(container, action, result, attempt, detail)
+        except Exception as error:
+            self.printer("[recovery] could not save the action history: " + str(error))
+
     # -- called from the watching threads ---------------------------------
 
     def start(self):
+        """
+        Start the background worker that handles queued failures.
+        """
+        self.stop_event.clear()
         thread = threading.Thread(target=self.work, daemon=True)
         thread.start()
+
+    def stop(self):
+        """
+        Ask the worker to end. A job that is running finishes first.
+        """
+        self.stop_event.set()
 
     def on_failure(self, trigger, evidence, findings):
         self.jobs.put((trigger, evidence, findings))
@@ -348,9 +375,14 @@ class RecoveryManager:
                     incident.waiting = False
                     incident.recovered_at = datetime.now()
                 how = label(incident.tried[-1]) + " (Ansible)" if incident.tried else "Docker's restart policy"
-                self.notify(incident.name, "recovered", incident.name + " recovered", [
-                    "It has been running fine for " + str(RECOVERED_AFTER) + " s after: " + how + ".",
-                ])
+                self.record(incident.name, incident.tried[-1] if incident.tried else "incident", "recovered",
+                            len(incident.tried), "Running fine for " + str(RECOVERED_AFTER) + " s after: " + how + ".")
+                lines = ["It has been running fine for " + str(RECOVERED_AFTER) + " s after: " + how + "."]
+                if incident.kept:
+                    lines.append("The failed container was kept for debugging as '" + incident.kept +
+                                 "'. Look inside: docker logs " + incident.kept +
+                                 "   (remove it when done: docker rm " + incident.kept + ")")
+                self.notify(incident.name, "recovered", incident.name + " recovered", lines)
 
     # -- background worker --------------------------------------------------
 
@@ -358,8 +390,11 @@ class RecoveryManager:
         import docker
 
         self.client = docker.from_env()
-        while True:
-            trigger, evidence, findings = self.jobs.get()
+        while not self.stop_event.is_set():
+            try:
+                trigger, evidence, findings = self.jobs.get(timeout=1)
+            except queue.Empty:
+                continue        # nothing to do: look at stop_event again
             try:
                 self.handle(trigger, evidence, findings)
             except Exception as error:  # never let one failure stop recovery
@@ -378,7 +413,6 @@ class RecoveryManager:
 
     def handle(self, trigger, evidence, findings):
         from sentinel.recovery import automation
-        from sentinel.monitoring import tracker
 
         now = datetime.now()
         name = evidence["name"]
@@ -431,10 +465,12 @@ class RecoveryManager:
 
         if action == "wait":
             incident.waiting = True
+            self.record(name, "incident", "suggested", 0, "No action needed. " + decision["reason"])
             self.notify(name, kind, title, cause_lines + ["Action: none needed. " + decision["reason"]])
             return
 
         if not self.enabled:
+            self.record(name, action, "suggested", attempt, decision["reason"])
             self.notify(name, kind, title, cause_lines + [
                 "Suggested action: " + label(action) + ". " + decision["reason"],
                 "(Auto-recovery is off: sentinel watch --no-recover)",
@@ -462,11 +498,25 @@ class RecoveryManager:
             image_config = self.image_config(attrs["Image"])
             variables = automation.rollback_vars(attrs, image_config, decision["image"])
 
+        kept = None
+        if action == "rollback":
+            kept = self.keep_failed_container(name)
+            incident.kept = kept["name"] if kept else None
+
         self.printer("[recovery] running Ansible playbook '" + automation.PLAYBOOKS[action] + "' for " + name + " ...")
         ok, output = automation.run_playbook(action, variables)
 
+        if not ok and kept is not None:
+            self.printer("[recovery] rollback failed; " + archive.restore(self.client, kept))
+            incident.kept = None
+
         incident.tried.append(action)
         incident.action_at = datetime.now()
+
+        detail = decision["reason"] if ok else last_line(output)
+        if ok and incident.kept:
+            detail += " The failed container was kept as " + incident.kept + "."
+        self.record(name, action, "ok" if ok else "failed", attempt, detail)
 
         if ok:
             incident.waiting = True
@@ -481,6 +531,7 @@ class RecoveryManager:
     def give_up(self, incident, trigger, reason, cause_lines, findings, kind=None, title=None, headline=None):
         incident.gave_up_at = datetime.now()
         incident.waiting = False
+        self.record(incident.name, "incident", "gave_up", len(incident.tried), reason)
         fix = ""
         if findings:
             fix = "Suggested fix: " + findings[0]["fix"]
@@ -492,6 +543,18 @@ class RecoveryManager:
                                                                       "A human needs to fix this."])
 
     # -- Docker helpers ------------------------------------------------------
+
+    def keep_failed_container(self, name):
+        """
+        Before a rollback replaces the container `name`, keep the failed one
+        (renamed, stopped) so it can still be inspected. Returns the archive
+        record, or None when it was not kept (this never blocks the rollback).
+        """
+        if self.client is None:
+            return None
+        kept, message = archive.archive_container(self.client, name)
+        self.printer("[recovery] " + message + ".")
+        return kept
 
     def read_container(self, container_id, name):
         import docker

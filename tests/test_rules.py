@@ -396,3 +396,116 @@ class LastLogLineTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MissingProgramTests(unittest.TestCase):
+    """'executable file not found': say which program is missing and how to add it."""
+
+    # The real message Docker printed for `docker run` of an image without Python.
+    DOCKER = ('failed to create task for container: failed to create shim task: OCI runtime create failed: '
+              'runc create failed: unable to start container process: error during container init: '
+              'exec: "python": executable file not found in $PATH')
+
+    def diagnose(self, **changes):
+        base = {"status": "created", "exit_code": 127, "error": self.DOCKER, "image": "test1"}
+        base.update(changes)
+        return rules.diagnose(make_evidence(**base))
+
+    def test_python_is_named_and_the_dockerfile_fix_is_given(self):
+        findings = self.diagnose()
+        first = findings[0]
+        self.assertIn("no 'python' program", first["cause"])
+        for expected in ("FROM python:3.12-slim", "apt-get install", "apk add --no-cache python3", "python3"):
+            self.assertIn(expected, first["fix"])
+        self.assertIn("not inside the running container", first["fix"])
+        self.assertEqual(first["command"],
+                         "docker run --rm --entrypoint sh test1 -c 'command -v python python3 || echo \"not installed\"'")
+
+    def test_the_vague_exit_127_message_is_not_repeated(self):
+        causes_text = causes(self.diagnose())
+        self.assertNotIn("does not exist inside the image", causes_text)
+
+    def test_exit_127_without_a_clear_message_still_gets_the_general_help(self):
+        findings = rules.diagnose(make_evidence(exit_code=127, logs="something odd"))
+        self.assertIn("does not exist inside the image", causes(findings))
+
+    def test_shell_style_messages(self):
+        for logs in ("/bin/sh: 1: node: not found", "sh: node: not found", "bash: node: command not found",
+                     "/bin/sh: node: not found"):
+            findings = rules.diagnose(make_evidence(exit_code=127, logs=logs))
+            self.assertIn("no 'node' program", findings[0]["cause"], logs)
+            self.assertIn("FROM node:20-slim", findings[0]["fix"])
+            self.assertIn("command -v node nodejs", findings[0]["command"])
+
+    def test_an_unknown_program_gets_general_install_advice(self):
+        findings = self.diagnose(error='exec: "mytool": executable file not found in $PATH')
+        self.assertIn("no 'mytool' program", findings[0]["cause"])
+        self.assertIn("install 'mytool'", findings[0]["fix"])
+        self.assertIn("command -v mytool ||", findings[0]["command"])
+
+    def test_alpine_and_debian_advice_are_both_given(self):
+        fix = self.diagnose()[0]["fix"]
+        self.assertIn("Debian/Ubuntu", fix)
+        self.assertIn("Alpine", fix)
+
+    def test_a_hostile_program_name_never_reaches_the_advice(self):
+        for name in ("x; rm -rf /", "$(reboot)", "a b", "`id`", "../../bin/sh", "x\\ny", "-rf", ""):
+            text = 'exec: "' + name + '": executable file not found in $PATH'
+            self.assertIsNone(rules.find_missing_program(text), name)
+            findings = rules.diagnose(make_evidence(status="created", exit_code=127, error=text))
+            self.assertNotIn("no '", causes(findings), name)
+            for finding in findings:
+                self.assertNotIn("rm -rf", finding["command"])
+
+    def test_the_image_name_is_quoted_in_the_command(self):
+        findings = self.diagnose(image="evil'; reboot; echo '")
+        command = findings[0]["command"]
+        self.assertTrue(command.startswith("docker run --rm --entrypoint sh "))
+        self.assertNotIn("sh evil'; reboot", command)
+        self.assertEqual(len(__import__("shlex").split(command)), 8)    # still exactly one image argument
+
+    def test_a_missing_image_name_does_not_break_it(self):
+        findings = self.diagnose(image=None)
+        self.assertIn("IMAGE", findings[0]["command"])
+
+    def test_python3_alone_is_not_confused_with_python(self):
+        findings = self.diagnose(error='exec: "python3": executable file not found in $PATH')
+        self.assertIn("no 'python3' program", findings[0]["cause"])
+        self.assertNotIn("change the command to python3", findings[0]["fix"])
+
+    def test_the_decision_is_still_to_ask_a_human(self):
+        ev = make_evidence(status="created", exit_code=127, error=self.DOCKER, image="test1")
+        decision = recovery.decide("failed to start", ev, [], {"memory": 0, "restart_policy": "no", "image_id": "sha256:a"},
+                                   None, [])
+        self.assertEqual(decision["action"], "give_up")
+
+
+class MissingProgramHintTests(unittest.TestCase):
+    """Typos get a "did you mean" hint; the old tip about option order is kept."""
+
+    def fix_for(self, program):
+        text = 'exec: "' + program + '": executable file not found in $PATH'
+        return rules.diagnose(make_evidence(status="created", exit_code=127, error=text))[0]["fix"]
+
+    def test_close_typos_are_corrected(self):
+        self.assertIn("Did you mean 'sh'?", self.fix_for("shh"))
+        self.assertIn("Did you mean 'python'?", self.fix_for("pyhton"))
+        self.assertIn("Did you mean 'node'?", self.fix_for("nod"))
+
+    def test_a_typo_gets_short_advice_without_install_instructions(self):
+        fix = self.fix_for("shh")
+        self.assertNotIn("apt-get", fix)
+        self.assertNotIn("FROM ", fix)
+        self.assertIn("must come BEFORE the image name", fix)
+
+    def test_real_programs_and_unrelated_names_are_not_corrected(self):
+        self.assertIsNone(rules.suggest_program("python"))
+        self.assertIsNone(rules.suggest_program("sh"))
+        self.assertIsNone(rules.suggest_program("no-such-command"))
+        self.assertIsNone(rules.suggest_program("zzzzzz"))
+        self.assertNotIn("Did you mean", self.fix_for("python"))
+
+    def test_the_option_order_tip_is_given_for_unknown_programs(self):
+        fix = self.fix_for("no-such-command")
+        self.assertIn("must come BEFORE the image name", fix)
+        self.assertIn("docker run ... IMAGE no-such-command", fix)

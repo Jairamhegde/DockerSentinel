@@ -8,7 +8,7 @@ and **how to clean up**.
 - Your phone (Telegram) shows the alerts, if you are subscribed.
 
 > Rule 1: Sentinel recognises an app by its **container name**. Reuse the same name inside a demo.
-> Rule 2: Sentinel can roll back only to a version that ran well for **15 s** while `watch` was running.
+> Rule 2: Sentinel can roll back only to a version that ran well for **30 s** while `watch` was running.
 
 ---
 
@@ -16,7 +16,7 @@ and **how to clean up**.
 
 Terminal 2:
 ```bash
-cd "/run/media/jairam/New Volume/DockerSentinel"
+cd /path/to/DockerSentinel
 source ~/.sentinel.env
 python3 -m sentinel notify-test                  # bot link shown = token works
 docker pull alpine                               # so no download happens during the demo
@@ -41,7 +41,7 @@ python3 -m sentinel web
 
 ### Terminal 1: start Sentinel
 ```bash
-cd "/run/media/jairam/New Volume/DockerSentinel"
+cd /path/to/DockerSentinel
 source ~/.sentinel.env
 python3 -m sentinel watch
 ```
@@ -49,7 +49,7 @@ You should see: `Telegram alerts: ON` and `Auto-recovery: ON`.
 
 All the following commands go in **Terminal 2**:
 ```bash
-cd "/run/media/jairam/New Volume/DockerSentinel"
+cd /path/to/DockerSentinel
 ```
 
 ---
@@ -58,7 +58,7 @@ cd "/run/media/jairam/New Volume/DockerSentinel"
 ```bash
 docker run -d --name t-restart alpine sh -c 'if [ ! -f /tmp/started ]; then touch /tmp/started; echo "db:5432 connect: connection refused"; exit 1; fi; echo "app running"; sleep 3600'
 ```
-**Expect:** 🔴 crashed ("connection refused") → Ansible `restart.yml` → ✅ **recovered** after 15 s.
+**Expect:** 🔴 crashed ("connection refused") → Ansible `restart.yml` → ✅ **recovered** after 30 s.
 ```bash
 docker ps --filter name=t-restart                # Status: Up
 docker rm -f t-restart
@@ -83,7 +83,7 @@ docker rm -f t-memory
 git checkout demo-app/Dockerfile
 docker build -t demo-app -f demo-app/Dockerfile demo-app
 docker run -d --name t-rollback demo-app
-sleep 25                                          # saved as the "good" version
+sleep 35                                          # saved as the "good" version
 docker images sentinel-good                       # Sentinel kept a copy of the good image
 ```
 Now break it with a typo, `sh` → `shh`:
@@ -107,7 +107,7 @@ git checkout demo-app/Dockerfile
 ```bash
 docker build -t demo-app -f demo-app/Dockerfile demo-app
 docker run -d --name t-config demo-app
-sleep 25
+sleep 35
 sed -i '/COPY config.txt/d' demo-app/Dockerfile   # break it
 docker build -t demo-app -f demo-app/Dockerfile demo-app
 docker rm -f t-config

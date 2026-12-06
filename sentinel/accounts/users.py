@@ -40,30 +40,6 @@ STATUS_INVITED = "invited"      # number allowed, person has not registered yet
 STATUS_ACTIVE = "active"        # registered, receives alerts
 STATUS_STOPPED = "stopped"      # sent /stop, or blocked the bot
 
-CREATE_USERS_TABLE = """
-CREATE TABLE IF NOT EXISTS users (
-    phone         TEXT PRIMARY KEY,
-    name          TEXT NOT NULL,
-    role          TEXT NOT NULL,
-    status        TEXT NOT NULL,
-    chat_id       INTEGER UNIQUE,
-    telegram_name TEXT NOT NULL DEFAULT '',
-    alert_types   TEXT NOT NULL,
-    containers    TEXT,
-    muted_until   TEXT,
-    added_at      TEXT NOT NULL,
-    registered_at TEXT
-)
-"""
-
-CREATE_SETTINGS_TABLE = """
-CREATE TABLE IF NOT EXISTS settings (
-    key   TEXT PRIMARY KEY,
-    value TEXT NOT NULL
-)
-"""
-
-
 class PhoneError(ValueError):
     pass
 
@@ -100,10 +76,7 @@ def mask_phone(phone):
 
 
 def connect():
-    connection = store.connect()
-    connection.execute(CREATE_USERS_TABLE)
-    connection.execute(CREATE_SETTINGS_TABLE)
-    return connection
+    return store.connect()
 
 
 def now_text():

@@ -22,6 +22,8 @@ import time
 from collections import deque
 from datetime import datetime, timedelta
 
+from sentinel.monitoring import naming
+
 
 WINDOW = 10
 RISING_SHARE = 0.8
@@ -145,9 +147,10 @@ class LeakWatcher:
                 del self.samples[container_id]
 
 
-def watch_memory(on_leak):
+def watch_memory(on_leak, stop=None):
     """
-    Runs forever in its own thread, with its own Docker connection.
+    Runs in its own thread, with its own Docker connection, until `stop`
+    (a threading.Event) is set - or forever when it is None.
     on_leak(container, description) is called for every new warning.
     """
     import docker
@@ -155,10 +158,12 @@ def watch_memory(on_leak):
     client = docker.from_env()
     watcher = LeakWatcher()
 
-    while True:
+    while stop is None or not stop.is_set():
         running_ids = set()
 
         for container in client.containers.list():
+            if naming.is_sentinel_made(container.name):
+                continue
             running_ids.add(container.id)
             try:
                 stats = client.api.stats(container.id, stream=False, one_shot=True)
@@ -176,4 +181,7 @@ def watch_memory(on_leak):
                 on_leak(container, description)
 
         watcher.forget_missing(running_ids)
-        time.sleep(get_interval())
+        if stop is None:
+            time.sleep(get_interval())
+        else:
+            stop.wait(get_interval())

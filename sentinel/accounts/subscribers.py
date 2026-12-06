@@ -17,19 +17,6 @@ from datetime import datetime
 
 from sentinel.storage import store
 
-CREATE_TABLE = """
-CREATE TABLE IF NOT EXISTS subscribers (
-    id            INTEGER PRIMARY KEY AUTOINCREMENT,
-    name          TEXT NOT NULL,
-    email         TEXT NOT NULL UNIQUE,
-    want_telegram INTEGER NOT NULL,
-    token         TEXT NOT NULL UNIQUE,
-    chat_id       INTEGER UNIQUE,
-    active        INTEGER NOT NULL DEFAULT 1,
-    created_at    TEXT NOT NULL
-)
-"""
-
 EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 TOKEN_PREFIX = "sub_"
 
@@ -39,9 +26,7 @@ class SignupError(ValueError):
 
 
 def connect():
-    connection = store.connect()
-    connection.execute(CREATE_TABLE)
-    return connection
+    return store.connect()
 
 
 def sign_up(name, email, want_telegram):

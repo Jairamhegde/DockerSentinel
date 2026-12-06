@@ -143,7 +143,8 @@ def toggle_container(user, name):
 
 class Bot:
 
-    def __init__(self, api=telegram.call_api, printer=print, notifier=None, list_containers=None):
+    def __init__(self, api=telegram.call_api, printer=print, notifier=None, list_containers=None, stop=None):
+        self.stop = stop        # threading.Event: when set, run() returns (None = never)
         self.api = api
         self.printer = printer
         self.notifier = notifier
@@ -160,7 +161,7 @@ class Bot:
         offset = int(users.get_setting("telegram_offset", "0"))
         warned_conflict = False
 
-        while True:
+        while self.stop is None or not self.stop.is_set():
             try:
                 updates = self.api("getUpdates", {"offset": offset, "timeout": POLL_SECONDS,
                                                   "allowed_updates": ["message", "callback_query"]},
@@ -170,8 +171,14 @@ class Bot:
                     warned_conflict = True
                     self.printer("[bot] another program is reading this bot's messages "
                                  "(is a second 'sentinel watch' running?).")
-                time.sleep(5)
+                if self.stop is None:
+                    time.sleep(5)
+                else:
+                    self.stop.wait(5)
                 continue
+
+            if self.stop is not None and self.stop.is_set():
+                return      # stopped while waiting: leave these messages for the next bot
 
             for update in updates:
                 try:
