@@ -1,0 +1,275 @@
+"""
+Source fix.
+
+Sentinel can correct a broken start command in a container, but the mistake
+is still in the user's Dockerfile or compose file. This module finds that line,
+and (only when the user asks) changes it, builds a new image, tests it on a
+copy and replaces the container.
+
+Rules that keep it safe:
+  - only a Dockerfile or compose file directly inside a folder the user added
+  - only one line changes, and only when exactly one line holds the wrong command
+  - the file must be unchanged since the user looked at it
+  - a backup is kept next to the database (never in the build folder), and the
+    old file is put back when the build or the test fails
+"""
+
+import hashlib
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+from datetime import datetime
+
+from sentinel.diagnosis import changes
+from sentinel.monitoring import naming
+from sentinel.recovery import preflight
+from sentinel.storage import store
+
+
+DOCKERFILE = "Dockerfile"
+COMPOSE_FILES = ("docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml")
+MAX_FILE_BYTES = 100 * 1024
+BUILD_TIMEOUT_SECONDS = 600
+TEST_SECONDS = 10
+
+# Command part of a correction -> the word that starts its line.
+KEYWORDS = {"command": ("CMD", "command:"), "entrypoint": ("ENTRYPOINT", "entrypoint:")}
+_DOCKER_LINE = re.compile(r"^(\s*)(CMD|ENTRYPOINT)(\s+)(.*?)(\s*)$", re.IGNORECASE)
+_COMPOSE_LINE = re.compile(r"^(\s*)(command:|entrypoint:)(\s+)(.*?)(\s*)$")
+_SECRET = re.compile(r"(?i)((?:password|passwd|secret|token|api_?key)[A-Za-z0-9_]*[\"']?\s*[=:]\s*)(\S+)")
+
+
+class SourceError(Exception):
+    """A reason, fit to show the user, why the source could not be changed."""
+
+
+def check_folder(folder):
+    """The absolute path of a project folder, or SourceError."""
+    folder = os.path.expanduser(str(folder or "").strip())
+    if not os.path.isabs(folder) or not os.path.isdir(folder):
+        raise SourceError("Enter the full path of the folder that holds your Dockerfile or compose file.")
+    folder = os.path.realpath(folder)
+    if not source_files(folder):
+        raise SourceError("There is no Dockerfile or compose file in that folder.")
+    return folder
+
+
+def source_files(folder):
+    """The names of the editable files in `folder`. Links are never followed."""
+    found = []
+    for name in (DOCKERFILE,) + COMPOSE_FILES:
+        path = os.path.join(folder, name)
+        if os.path.isfile(path) and not os.path.islink(path) and os.path.getsize(path) <= MAX_FILE_BYTES:
+            found.append(name)
+    return found
+
+
+def read_file(folder, name):
+    if name not in source_files(folder):
+        raise SourceError("That file cannot be edited.")
+    with open(os.path.join(folder, name), encoding="utf-8", errors="replace", newline="") as file:
+        return file.read()
+
+
+def write_file(path, text):
+    with open(path, "w", encoding="utf-8", newline="") as file:
+        file.write(text)
+
+
+def fingerprint(text):
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def mask_secrets(text):
+    """Hide password-like values before a file is shown."""
+    return _SECRET.sub(r"\1••••", text)
+
+
+def parse_value(value, dockerfile):
+    """(argument list, "list" or "text") for the part after CMD / command:, or (None, "")."""
+    if value.endswith("\\") or value == "":
+        return None, ""             # spread over several lines: left to the user
+    if value.startswith("["):
+        try:
+            items = json.loads(value)
+        except ValueError:
+            return None, ""
+        return ([str(item) for item in items], "list")
+    if dockerfile:
+        return ["/bin/sh", "-c", value], "text"
+    if value[0] in "\"'|>&*" or " #" in value:
+        return None, ""
+    try:
+        return shlex.split(value), "text"
+    except ValueError:
+        return None, ""
+
+
+def command_lines(text, dockerfile):
+    """
+    Every start command written in the file, as (line number from 0, keyword,
+    arguments, form). In a Dockerfile only the last build stage counts.
+    """
+    found = []
+    pattern = _DOCKER_LINE if dockerfile else _COMPOSE_LINE
+    for number, line in enumerate(text.splitlines()):
+        if dockerfile and line.lstrip().upper().startswith("FROM "):
+            found = []
+            continue
+        match = pattern.match(line)
+        if match is None:
+            continue
+        argv, form = parse_value(match.group(4), dockerfile)
+        if argv is not None:
+            keyword = match.group(2).upper() if dockerfile else match.group(2)
+            found.append((number, keyword, argv, form))
+    return found
+
+
+def rewrite(argv, form, dockerfile):
+    """The new text after the keyword, written the same way as before."""
+    if form == "list":
+        return json.dumps(argv)
+    if dockerfile:
+        if len(argv) == 3 and argv[:2] == ["/bin/sh", "-c"]:
+            return argv[2]
+        return json.dumps(argv)
+    return shlex.join(argv)
+
+
+def plan_change(text, dockerfile, old, new):
+    """
+    The one-line changes that turn the `old` start command into the `new` one.
+
+    old, new   {"command": [...] or None, "entrypoint": [...] or None}
+    Returns (new file text, [{"line", "before", "after"}]), or SourceError.
+    """
+    lines = text.splitlines(keepends=True)
+    found = command_lines(text, dockerfile)
+    edits = []
+
+    for part, keywords in KEYWORDS.items():
+        if old.get(part) == new.get(part):
+            continue
+        keyword = keywords[0] if dockerfile else keywords[1]
+        matches = [item for item in found if item[1] == keyword and item[2] == old.get(part)]
+        if not matches and any(item[1] == keyword and item[2] == new.get(part) for item in found):
+            raise SourceError("This file already has the corrected command. Build the image again.")
+        if len(matches) != 1 or not new.get(part):
+            raise SourceError("The wrong command is not written on a single line of this file, so there is "
+                              "nothing safe to change here.")
+
+        number, _, _, form = matches[0]
+        before = lines[number].rstrip("\r\n")
+        ending = lines[number][len(before):]
+        match = (_DOCKER_LINE if dockerfile else _COMPOSE_LINE).match(before)
+        after = match.group(1) + match.group(2) + match.group(3) + rewrite(new[part], form, dockerfile)
+        lines[number] = after + ending
+        edits.append({"line": number + 1, "before": before, "after": after})
+
+    if not edits:
+        raise SourceError("There is no difference to apply.")
+    return "".join(lines), edits
+
+
+def describe_source(folder, old, new):
+    """
+    The files of the folder for the interface: their text (secrets hidden),
+    a fingerprint, and either the change that would fix them or why not.
+    """
+    files = []
+    for name in source_files(folder):
+        text = read_file(folder, name)
+        entry = {"name": name, "text": mask_secrets(text), "hash": fingerprint(text), "changes": [], "problem": ""}
+        try:
+            _, edits = plan_change(text, name == DOCKERFILE, old, new)
+            entry["changes"] = [dict(edit, before=mask_secrets(edit["before"]), after=mask_secrets(edit["after"]))
+                                for edit in edits]
+        except SourceError as error:
+            entry["problem"] = str(error)
+        files.append(entry)
+    return files
+
+
+def new_tag(image, container, now=None):
+    """A new image name for the rebuilt image; the old image is left as it is."""
+    base = changes.image_without_tag(image or "")
+    if base == "" or base.startswith("sha256") or "@" in base:
+        base = naming.clean_name(container).lower()
+    return base + ":sentinel-fix-" + (now or datetime.now()).strftime(naming.STAMP_FORMAT)
+
+
+def build_image(folder, tag):
+    """(ok, last lines of the output) of `docker build`."""
+    command = ["docker", "build", "-f", os.path.join(folder, DOCKERFILE), "-t", tag, folder]
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, timeout=BUILD_TIMEOUT_SECONDS)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return False, str(error)
+    output = (result.stdout + "\n" + result.stderr).strip().splitlines()
+    return result.returncode == 0, "\n".join(output[-8:])
+
+
+def backup_file(path):
+    """Copy the file into the backups folder of Sentinel's data folder."""
+    folder = os.path.join(os.path.dirname(os.path.abspath(store.get_db_path())), "backups")
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    stamp = datetime.now().strftime(naming.STAMP_FORMAT)
+    backup = os.path.join(folder, os.path.basename(os.path.dirname(path)) + "-" + os.path.basename(path) + "-" + stamp)
+    shutil.copy2(path, backup)
+    return backup
+
+
+def apply_fix(client, container_name, folder, name, expected_hash, old, new, progress=lambda text: None, image=""):
+    """
+    Change the file, then (unless Docker Compose manages the container) build,
+    test and replace. Returns a message for the user, or raises SourceError.
+    """
+    text = read_file(folder, name)
+    if fingerprint(text) != expected_hash:
+        raise SourceError("The file changed since you looked at it. Look at it again, then apply.")
+    changed, _ = plan_change(text, name == DOCKERFILE, old, new)
+
+    try:
+        attrs = client.containers.get(container_name).attrs
+    except Exception as error:
+        raise SourceError("The container " + container_name + " could not be read (" + type(error).__name__ + ").")
+
+    path = os.path.join(folder, name)
+    backup = backup_file(path)
+    write_file(path, changed)
+    saved = " A backup of the old file is " + backup + "."
+
+    labels = (attrs.get("Config") or {}).get("Labels") or {}
+    if name != DOCKERFILE or "com.docker.compose.project" in labels:
+        return ("Changed " + name + ". Docker Compose manages this kind of project, so finish with: "
+                "docker compose up -d --build (run it in " + folder + ")." + saved)
+
+    done = False
+    try:
+        tag = new_tag(image or attrs["Config"]["Image"], container_name)
+        progress("Building " + tag)
+        ok, output = build_image(folder, tag)
+        if not ok:
+            raise SourceError("The build failed, so the file was put back. " + output)
+
+        progress("Testing " + tag + " on a copy")
+        image_config = client.images.get(attrs["Image"]).attrs.get("Config") or {}
+        settings = preflight.candidate_settings(attrs, image_config)
+        result = preflight.run_candidate(client, tag, settings, TEST_SECONDS, one_shot=True, base=container_name)
+        if not result["passed"]:
+            raise SourceError("The new image failed the test (" + result["reason"] + "), so the file was put back "
+                              "and your container was not touched.")
+        done = True
+    finally:
+        if not done:
+            write_file(path, text)
+
+    progress("Replacing " + container_name)
+    ok, message = preflight.replace_container(client, container_name, tag)
+    if not ok:
+        raise SourceError("The file is fixed and " + tag + " passed the test, but " + message)
+    return "Fixed " + name + ", built " + tag + " and " + message + saved

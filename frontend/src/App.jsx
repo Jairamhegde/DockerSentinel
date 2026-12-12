@@ -6,6 +6,7 @@ import { usePolling } from './hooks.js'
 import Containers from './pages/Containers.jsx'
 import Reports from './pages/Reports.jsx'
 import Check from './pages/Check.jsx'
+import Fixes from './pages/Fixes.jsx'
 import Settings from './pages/Settings.jsx'
 import Events from './pages/Events.jsx'
 
@@ -15,6 +16,7 @@ initToken()
 const NAV = [
   { id: 'containers', label: 'Home', component: Containers },
   { id: 'reports', label: 'Recovery reports', component: Reports },
+  { id: 'fixes', label: 'Source fixes', component: Fixes },
   { id: 'check', label: 'Pre-deploy check', component: Check },
   { id: 'settings', label: 'Settings', component: Settings },
 ]

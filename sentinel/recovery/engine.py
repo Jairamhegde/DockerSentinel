@@ -528,6 +528,12 @@ class RecoveryManager:
             detail += " The failed container was kept as " + incident.kept + "."
         self.record(name, action, "ok" if ok else "failed", attempt, detail)
 
+        if ok and action == "fix_command":
+            try:
+                store.update_correction(name, applied=1, kept=incident.kept or "")
+            except Exception as error:
+                self.printer("[recovery] could not save the correction: " + str(error))
+
         if ok:
             incident.waiting = True
             self.printer("[recovery] playbook finished; waiting " + str(RECOVERED_AFTER) + " s to confirm " +
@@ -558,12 +564,27 @@ class RecoveryManager:
         for repair in proposals:
             if not self.works_on_a_copy(attrs, evidence["name"], repair):
                 continue
+            self.remember_correction(evidence["name"], attrs, repair)
             if not repair["trusted"]:
                 return plan("give_up", repair["reason"] + " (a test copy worked). This is a guess, so nothing "
                             "was changed.")
             return plan("fix_command", repair["reason"] + " A test copy with that command worked.",
                         command=repair["command"], entrypoint=repair["entrypoint"])
         return None
+
+    def remember_correction(self, name, attrs, repair):
+        """
+        Save the tested fix for the "Source fixes" page. Like record(), a
+        database problem must never stop a recovery.
+        """
+        config = attrs.get("Config") or {}
+        old = {"command": config.get("Cmd") or None, "entrypoint": config.get("Entrypoint") or None}
+        new = {"command": repair["command"], "entrypoint": repair["entrypoint"]}
+        folder = (config.get("Labels") or {}).get("com.docker.compose.project.working_dir", "")
+        try:
+            store.save_correction(name, config.get("Image", ""), old, new, repair["reason"], folder)
+        except Exception as error:
+            self.printer("[recovery] could not save the correction: " + str(error))
 
     def works_on_a_copy(self, attrs, name, repair):
         """

@@ -150,7 +150,7 @@ class PersistenceTests(StoreTestCase):
         connection.close()
 
         removed = store.truncate(tickets=True, snapshots=False)
-        self.assertEqual(removed, {"diagnoses": 1, "actions": 0, "events": 0})
+        self.assertEqual(removed, {"diagnoses": 1, "actions": 0, "events": 0, "corrections": 0})
         self.assertEqual(store.load_history(10), [])
         self.assertIsNotNone(store.get_snapshot("c1"))
 

@@ -15,7 +15,8 @@ sentinel gui --port 9000 --no-browser
 - Requests from other websites are refused (Host and Origin are checked), and request bodies must be small JSON.
 - The webhook address is saved in `config.json` next to the database, readable only by you, and is **never sent back** to the page (the page only learns that one is saved).
 - The **sending side** (the mail account and its password, the Telegram bot token) is not in the interface at all: it can neither be read nor changed there. Whoever runs DockerSentinel sets it once in a `.env` file (see below).
-- The interface changes a container only when you ask it to: through the monitoring mode you choose, or by pressing **Replace** after a passed pre-deploy check (it asks first, and keeps the old container). **Monitor only** never changes a container.
+- The interface changes a container only when you ask it to: through the monitoring mode you choose, or by pressing **Replace** after a passed pre-deploy check (it asks first, and keeps the old container), or by pressing **Apply and rebuild** on the Source fixes page. **Monitor only** never starts a test copy or changes a container by itself.
+- Your source files are changed only by **Apply and rebuild**: one line of a Dockerfile or compose file, in a folder you entered. A backup is saved in the `backups` folder next to the database, and the file is put back if the build or the test fails.
 - Fonts and scripts are bundled in the package. The page loads nothing from the internet.
 
 ## Pages
@@ -24,6 +25,7 @@ sentinel gui --port 9000 --no-browser
 |---|---|
 | Containers | Start or stop monitoring and choose the mode, see every container with its state, read the diagnosis and the action taken for the selected one, see the quarantined (kept) containers and the latest events |
 | Recovery reports | A report for every problem: diagnosis, what changed since the last working version, the suggested fix with a copyable command, the recovery steps taken, the kept container, and the container logs. Also the full recovery history |
+| Source fixes | Start commands Sentinel corrected, or has a tested suggestion for. Enter your project folder to see the Dockerfile or compose file and the change it needs. **Apply and rebuild** changes the line, builds a new image, tests it on a copy and replaces the container. For Docker Compose projects it changes the file and shows the command to run |
 | Pre-deploy check | Test a new image in a separate container for 30 s (no ports, no volumes, removed afterwards), see why it failed and how to fix it, and, if it passed, replace a running container with it. The old container is kept so you can go back |
 | Settings | Where alerts go: an email address, a phone number for Telegram, a webhook address (each optional, each with a test), and which kinds of alert are sent. The database tools (backup, delete old data) are in a folded section at the bottom |
 | Event log | Everything Sentinel reports while running (reached from the Containers page) |

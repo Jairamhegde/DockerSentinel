@@ -36,6 +36,7 @@ import os
 import platform
 import re
 import secrets
+import shlex
 import threading
 import time
 import urllib.parse
@@ -47,7 +48,7 @@ from sentinel import config
 from sentinel.accounts import subscribers, users
 from sentinel.monitoring import tracker
 from sentinel.notifications import bot, notifier, webhook, mailer
-from sentinel.recovery import automation, preflight
+from sentinel.recovery import automation, preflight, sourcefix
 from sentinel.storage import store
 
 
@@ -167,6 +168,7 @@ class ApiServer:
         self.docker_factory = docker_factory or (lambda: docker.from_env(timeout=120))
         self.checks = {}                # id -> pre-deploy check (see start_check)
         self.checks_lock = threading.Lock()
+        self.fixes = {}                 # correction id -> {"state", "message"} of "apply and rebuild"
         self.bot_cache = (0.0, "")      # (when it was asked, the bot's name): asking Telegram is slow
         self.httpd = None
         self.thread = None
@@ -258,6 +260,10 @@ class ApiServer:
             ("POST", r"/api/subscribers", self.post_subscriber),
             ("DELETE", r"/api/subscribers/([^/]+)", self.delete_subscriber),
             ("POST", r"/api/notify/test", self.post_notify_test),
+            ("GET", r"/api/corrections", self.get_corrections),
+            ("GET", r"/api/corrections/(\d+)", self.get_correction),
+            ("POST", r"/api/corrections/(\d+)/folder", self.post_folder),
+            ("POST", r"/api/corrections/(\d+)/apply", self.post_apply),
             ("POST", r"/api/checks", self.start_check),
             ("GET", r"/api/checks/([0-9a-f]+)", self.get_check),
             ("POST", r"/api/checks/([0-9a-f]+)/replace", self.replace_check),
@@ -361,6 +367,92 @@ class ApiServer:
         limit = int_param(query, "limit", 200, 1, 1000)
         after = int_param(query, "after", 0, 0, 2 ** 62)
         return 200, {"events": store.load_events(limit, after)}
+
+    # -- source fixes --------------------------------------------------------
+
+    def correction_view(self, item, containers):
+        """One correction as the page shows it, with the state of its containers now."""
+        def text(command):
+            return shlex.join(list(command["entrypoint"] or []) + list(command["command"] or []))
+
+        rows = {row["name"]: row for row in containers}
+        now = rows.get(item["container"])
+        return {
+            "id": item["id"], "at": item["at"], "container": item["container"], "image": item["image"],
+            "wrong": text(item["old_command"]), "fixed": text(item["new_command"]),
+            "reason": item["reason"], "applied": item["applied"],
+            "kept": item["kept"] if item["kept"] in rows else "",
+            "state": now.get("state", "") if now else "removed",
+            "status": now.get("status", "") if now else "",
+        }
+
+    def find_correction(self, correction_id):
+        found = store.load_corrections(int(correction_id))
+        if not found:
+            raise ApiError(404, "There is no such correction.")
+        return found[0]
+
+    def get_corrections(self, query, body):
+        """GET /api/corrections: start commands Sentinel corrected or has a tested suggestion for."""
+        containers = self.watcher.list_containers()[2]
+        return 200, {"corrections": [self.correction_view(item, containers) for item in store.load_corrections()]}
+
+    def get_correction(self, query, body, correction_id):
+        """GET /api/corrections/<id>: the correction plus the source files and the change they need."""
+        item = self.find_correction(correction_id)
+        view = self.correction_view(item, self.watcher.list_containers()[2])
+        view.update(folder=item["folder"], suggested=item["suggested"], files=[],
+                    job=self.fixes.get(item["id"]))
+        if item["folder"] and os.path.isdir(item["folder"]):
+            view["files"] = sourcefix.describe_source(item["folder"], item["old_command"], item["new_command"])
+        return 200, {"correction": view}
+
+    def post_folder(self, query, body, correction_id):
+        """POST /api/corrections/<id>/folder {"folder"}: the user says where the source is."""
+        item = self.find_correction(correction_id)
+        try:
+            folder = sourcefix.check_folder(need_object(body).get("folder"))
+        except sourcefix.SourceError as error:
+            raise ApiError(400, str(error))
+        store.update_correction(item["container"], folder=folder)
+        return 200, {"folder": folder}
+
+    def post_apply(self, query, body, correction_id):
+        """
+        POST /api/corrections/<id>/apply {"file", "hash", "confirm": true}: change the
+        file, build, test and replace. Runs in the background; poll the correction.
+        """
+        item = self.find_correction(correction_id)
+        options = need_object(body)
+        if options.get("confirm") is not True:
+            raise ApiError(400, "Confirm the change first.")
+        name, expected = options.get("file"), options.get("hash")
+        if not item["folder"] or not isinstance(name, str) or not isinstance(expected, str):
+            raise ApiError(400, "Choose the source folder and file first.")
+
+        with self.checks_lock:
+            if any(job["state"] == "running" for job in self.fixes.values()):
+                raise ApiError(409, "Another fix is still running.")
+            job = {"state": "running", "message": "Starting"}
+            self.fixes[item["id"]] = job
+        threading.Thread(target=self.run_fix, args=(item, name, expected, job), daemon=True).start()
+        return 202, {"job": job}
+
+    def run_fix(self, item, name, expected, job):
+        """Thread body of post_apply."""
+        def progress(text):
+            job["message"] = text
+
+        try:
+            job["message"] = sourcefix.apply_fix(
+                self.docker_factory(), item["container"], item["folder"], name, expected,
+                item["old_command"], item["new_command"], progress, image=item["image"])
+            job["state"] = "done"
+        except sourcefix.SourceError as error:
+            job.update(state="failed", message=str(error))
+        except Exception as error:
+            job.update(state="failed", message="Something went wrong: " + type(error).__name__ + ": " + str(error))
+        store.save_event("info", "source-fix", item["container"] + ": " + job["message"][:500])
 
     # -- settings ------------------------------------------------------------
 

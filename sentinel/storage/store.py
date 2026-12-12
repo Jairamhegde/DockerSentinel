@@ -150,6 +150,25 @@ MIGRATIONS = [
         )
         """,
     ],
+    # 4: start commands Sentinel corrected (or has a tested suggestion for),
+    #    shown on the "Source fixes" page so the user can fix the source too.
+    [
+        """
+        CREATE TABLE IF NOT EXISTS corrections (
+            id             INTEGER PRIMARY KEY AUTOINCREMENT,
+            at             TEXT NOT NULL,
+            container      TEXT NOT NULL UNIQUE,
+            image          TEXT NOT NULL,
+            old_command    TEXT NOT NULL,
+            new_command    TEXT NOT NULL,
+            reason         TEXT NOT NULL,
+            applied        INTEGER NOT NULL DEFAULT 0,
+            kept           TEXT NOT NULL DEFAULT '',
+            folder         TEXT NOT NULL DEFAULT '',
+            suggested      TEXT NOT NULL DEFAULT ''
+        )
+        """,
+    ],
 ]
 
 
@@ -293,6 +312,7 @@ def prune(days=None, now=None):
 
     diagnoses = connection.execute("DELETE FROM diagnoses WHERE detected_at < ?", (cutoff,)).rowcount
     connection.execute("DELETE FROM actions WHERE at < ?", (cutoff,))
+    connection.execute("DELETE FROM corrections WHERE at < ?", (cutoff,))
     connection.execute("DELETE FROM events WHERE at < ?", (cutoff,))
     snapshots = connection.execute(
         """
@@ -331,7 +351,7 @@ def truncate(tickets=True, snapshots=True, accounts=False):
     tables = []
     if tickets:
         # The recovery history and the activity log belong to the tickets.
-        tables += ["diagnoses", "actions", "events"]
+        tables += ["diagnoses", "actions", "events", "corrections"]
     if snapshots:
         tables.append("snapshots")
     if accounts:
@@ -568,6 +588,54 @@ def load_actions(limit=100):
     connection.close()
 
     return [dict(row) for row in rows]
+
+
+def save_correction(container, image, old, new, reason, suggested_folder=""):
+    """
+    Remember a corrected start command (one per container, the newest wins).
+    old / new are {"command": [...] or None, "entrypoint": [...] or None}.
+    The source folder the user chose for this container is kept.
+    """
+    connection = connect()
+    connection.execute(
+        "INSERT INTO corrections (at, container, image, old_command, new_command, reason, suggested) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (container) DO UPDATE SET at = excluded.at, "
+        "image = excluded.image, old_command = excluded.old_command, new_command = excluded.new_command, "
+        "reason = excluded.reason, suggested = excluded.suggested, applied = 0, kept = ''",
+        (datetime.now().isoformat(timespec="seconds"), container, image, json.dumps(old), json.dumps(new),
+         reason[:1000], suggested_folder),
+    )
+    connection.commit()
+    connection.close()
+
+
+def update_correction(container, **values):
+    """Change applied / kept / folder of one container's correction."""
+    allowed = [key for key in ("applied", "kept", "folder") if key in values]
+    connection = connect()
+    for key in allowed:
+        connection.execute("UPDATE corrections SET " + key + " = ? WHERE container = ?", (values[key], container))
+    connection.commit()
+    connection.close()
+
+
+def load_corrections(correction_id=None):
+    """Every correction, newest first (or only the one with this id)."""
+    connection = connect()
+    if correction_id is None:
+        rows = connection.execute("SELECT * FROM corrections ORDER BY at DESC, id DESC").fetchall()
+    else:
+        rows = connection.execute("SELECT * FROM corrections WHERE id = ?", (correction_id,)).fetchall()
+    connection.close()
+
+    result = []
+    for row in rows:
+        item = dict(row)
+        item["old_command"] = json.loads(item["old_command"])
+        item["new_command"] = json.loads(item["new_command"])
+        item["applied"] = bool(item["applied"])
+        result.append(item)
+    return result
 
 
 def save_event(level, source, message):
