@@ -18,8 +18,9 @@ Layout:
 src/api.js          every call to the server (token, timeout, errors)
 src/token.js        reads the access token from the address
 src/hooks.js        usePolling (auto refresh) and useAction (button + message)
-src/components.jsx  shared building blocks
-src/format.js       pure helpers for showing values (tested)
-src/pages/*.jsx     one file per page
-src/styles.css      all styling (colours are variables; light and dark follow the system)
+src/components.jsx  shared building blocks (Card, Lamp, Notice, CopyLine ...)
+src/format.js       pure logic: how a container looks, change-table parsing, alert kinds (tested)
+src/pages/          Containers (+ containers/ parts), Reports, Check, Settings (+ SettingsDatabase), Events
+src/theme.css       all styling; the colours and fonts are variables at the top
+src/main.jsx        loads the bundled fonts (@fontsource) and the theme
 ```

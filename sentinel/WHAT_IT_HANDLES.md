@@ -69,7 +69,11 @@ sentinel try-image myapp:2 --container myapp            # only test it
 sentinel try-image myapp:2 --container myapp --replace  # replace myapp only if the test passes
 ```
 
-Sentinel starts the new image as a separate copy and watches it for 30 s. The copy gets your container's settings (environment, command, user, memory) but **no ports and no volumes**, so it cannot disturb the running container or its data, and it is always removed afterwards. It fails if the image crashes, exits, restarts, runs out of memory or never becomes healthy, and it explains why in the same way as a ticket (for example "this image has no `python`", with the Dockerfile line to add). Exit code: 0 passed, 1 failed, 2 could not test. With `--replace`, the old container is kept as `<name>-previous-<time>`, and the command prints how to go back. A passing test shows that the image starts and stays up; it cannot prove the app works with your real data.
+Sentinel starts the new image as a separate copy and watches it for 30 s. The copy gets your container's settings (environment, command, user, memory) but **no ports and no volumes**, so it cannot disturb the running container or its data, and it is always removed afterwards. It fails if the image crashes, exits, restarts, runs out of memory or never becomes healthy, and it explains why in the same way as a ticket (for example "this image has no `python`", with the Dockerfile line to add). Exit code: 0 passed, 1 failed, 2 could not test. With `--replace`, the old container is kept as `<name>-previous-<time>`, and the command prints how to go back. A passing test shows that the image starts and stays up; it cannot prove the app works with your real data. The same check is on the interface's Pre-deploy check page, where a failed image shows why and how to fix it, and a passed one can replace the container after you confirm.
+
+## Choosing which alerts are sent
+
+In the interface's Settings ("Notify me about") you can switch off kinds of alert: container failed, failed again, recovered, manual fix needed, possible memory leak. A switched-off kind is sent on no channel (Telegram, email or webhook); the problem is still diagnosed, saved and shown in the interface. Recovery does not depend on this setting.
 
 ## Safety rules
 

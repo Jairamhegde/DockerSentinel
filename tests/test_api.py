@@ -2,8 +2,12 @@ import http.client
 import json
 import os
 import tempfile
+import threading
+import time
 import unittest
 from unittest import mock
+
+import docker
 
 from sentinel import config
 from sentinel.interface.api import ApiServer
@@ -150,6 +154,15 @@ class PageTests(ApiTestCase):
         self.assertEqual(status, 200)
         self.assertIn("text/javascript", response.getheader("Content-Type"))
 
+    def test_fonts_are_served_with_font_types_and_may_be_cached(self):
+        for name, expected in (("a.woff2", "font/woff2"), ("a.woff", "font/woff")):
+            with open(os.path.join(self.static, "assets", name), "wb") as handle:
+                handle.write(b"wOF2")
+            status, response, _ = self.request("GET", "/assets/" + name, token=None)
+            self.assertEqual(status, 200)
+            self.assertEqual(response.getheader("Content-Type"), expected)
+            self.assertIn("immutable", response.getheader("Cache-Control"))
+
     def test_a_missing_file_is_404_and_a_missing_page_explains_itself(self):
         self.assertEqual(self.request("GET", "/nope.js", token=None)[0], 404)
         os.remove(os.path.join(self.static, "index.html"))
@@ -220,28 +233,39 @@ class HistoryTests(ApiTestCase):
 
 
 class SettingsTests(ApiTestCase):
-    def test_secrets_are_saved_but_never_returned(self):
-        status, _, payload = self.request("PUT", "/api/settings", {"telegram_token": "123:SECRET", "smtp_host": "mail"})
+    def test_the_webhook_address_is_saved_but_never_returned(self):
+        status, _, payload = self.request("PUT", "/api/settings", {"webhook_url": "https://hooks.example/SECRET", "stable_seconds": 40})
         self.assertEqual(status, 200)
         self.assertNotIn("SECRET", json.dumps(payload))
         _, _, again = self.request("GET", "/api/settings")
         self.assertNotIn("SECRET", json.dumps(again))
         by_key = {item["key"]: item for item in again["settings"]}
-        self.assertTrue(by_key["telegram_token"]["has_value"])
-        self.assertEqual(by_key["smtp_host"]["value"], "mail")
-        self.assertEqual(config.load()["telegram_token"], "123:SECRET")
+        self.assertTrue(by_key["webhook_url"]["has_value"])
+        self.assertEqual(by_key["stable_seconds"]["value"], 40)
+        self.assertEqual(config.load()["webhook_url"], "https://hooks.example/SECRET")
+
+    def test_the_sending_side_cannot_be_read_or_changed_from_the_interface(self):
+        _, _, view = self.request("GET", "/api/settings")
+        keys = {item["key"] for item in view["settings"]}
+        self.assertTrue(keys.isdisjoint({"telegram_token", "smtp_host", "smtp_port", "smtp_user", "smtp_password", "smtp_from"}))
+        for key, value in (("telegram_token", "123:ABC"), ("smtp_host", "mail.example.com"), ("smtp_port", 25),
+                           ("smtp_user", "me"), ("smtp_password", "pw"), ("smtp_from", "a@b.com")):
+            status, _, payload = self.request("PUT", "/api/settings", {key: value})
+            self.assertEqual(status, 400, key)
+            self.assertIn(".env", payload["error"])
+        self.assertEqual(config.load(), {})            # nothing was saved
 
     def test_a_wrong_value_is_rejected_and_nothing_is_saved(self):
-        status, _, payload = self.request("PUT", "/api/settings", {"smtp_host": "x", "crash_threshold": "lots"})
+        status, _, payload = self.request("PUT", "/api/settings", {"webhook_url": "https://ok.example/h", "crash_threshold": "lots"})
         self.assertEqual(status, 400)
         self.assertIn("number", payload["error"])
         self.assertEqual(config.load(), {})
 
     def test_restart_is_requested_only_while_monitoring_runs(self):
-        _, _, idle = self.request("PUT", "/api/settings", {"smtp_host": "a"})
+        _, _, idle = self.request("PUT", "/api/settings", {"webhook_url": "https://a.example/h"})
         self.assertFalse(idle["restart_required"])
         self.watcher.state = "running"
-        _, _, busy = self.request("PUT", "/api/settings", {"smtp_host": "b"})
+        _, _, busy = self.request("PUT", "/api/settings", {"webhook_url": "https://b.example/h"})
         self.assertTrue(busy["restart_required"])
 
 
@@ -304,6 +328,39 @@ class PeopleTests(ApiTestCase):
         self.assertEqual(payload["subscribers"][0]["email"], "ravi@example.com")
         self.assertNotIn("sub_", json.dumps(payload))
 
+    def test_email_recipients_can_be_added_listed_and_removed(self):
+        status, _, created = self.request("POST", "/api/subscribers", {"email": "  Me@Example.COM "})
+        self.assertEqual((status, created["email"]), (201, "me@example.com"))
+        self.assertEqual(self.request("POST", "/api/subscribers", {"email": "me@example.com"})[0], 200)   # again: no duplicate
+        _, _, listing = self.request("GET", "/api/subscribers")
+        self.assertEqual([item["email"] for item in listing["subscribers"] if item["active"]], ["me@example.com"])
+        self.assertEqual(self.request("DELETE", "/api/subscribers/me%40example.com")[0], 200)
+        self.assertEqual(self.request("DELETE", "/api/subscribers/me%40example.com")[0], 404)       # already removed
+        _, _, listing = self.request("GET", "/api/subscribers")
+        self.assertEqual([item for item in listing["subscribers"] if item["active"]], [])
+
+    def test_bad_email_recipients_are_refused(self):
+        for body in ({}, {"email": ""}, {"email": "nope"}, {"email": "a@b"}, {"email": 5}, {"email": "x" * 200 + "@b.com"}):
+            self.assertEqual(self.request("POST", "/api/subscribers", body)[0], 400, body)
+        self.assertEqual(self.request("DELETE", "/api/subscribers/ghost%40example.com")[0], 404)
+
+    def test_the_users_answer_names_the_bot_and_caches_it(self):
+        _, _, off = self.request("GET", "/api/users")
+        self.assertEqual((off["configured"], off["bot"]), (False, ""))
+        with mock.patch.dict(os.environ, {"SENTINEL_TELEGRAM_TOKEN": "123:ABC"}), \
+                mock.patch("sentinel.interface.api.bot.bot_username", return_value="sentinel_bot") as ask:
+            _, _, on = self.request("GET", "/api/users")
+            self.request("GET", "/api/users")
+            self.request("GET", "/api/users")
+        self.assertEqual((on["configured"], on["bot"]), (True, "sentinel_bot"))
+        self.assertEqual(ask.call_count, 1)                # Telegram is asked once, not on every refresh
+
+    def test_a_telegram_failure_does_not_break_the_users_answer(self):
+        with mock.patch.dict(os.environ, {"SENTINEL_TELEGRAM_TOKEN": "123:ABC"}), \
+                mock.patch("sentinel.interface.api.bot.bot_username", side_effect=OSError("offline")):
+            status, _, payload = self.request("GET", "/api/users")
+        self.assertEqual((status, payload["bot"]), (200, ""))
+
     def test_notify_test_without_a_token_explains_what_to_do(self):
         _, _, payload = self.request("POST", "/api/notify/test", {})
         self.assertFalse(payload["configured"])
@@ -332,3 +389,264 @@ class PortTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def wait_for_check(case, check_id, seconds=5.0):
+    """Poll a pre-deploy check until it leaves the 'running' state; returns its final view."""
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        status, _, payload = case.request("GET", "/api/checks/" + check_id)
+        if payload["check"]["state"] != "running":
+            return payload["check"]
+        time.sleep(0.02)
+    case.fail("the check never finished")
+
+
+class FakeDockerClient:
+    """What a check needs from Docker: ping, and a container + image to copy settings from."""
+
+    def __init__(self, missing_container=False):
+        self.missing_container = missing_container
+        self.containers = self
+        self.images = mock.Mock()
+        self.images.get.return_value = mock.Mock(attrs={"Config": {"Cmd": ["/bin/sh"], "Env": [], "Labels": {}}})
+
+    def ping(self):
+        return True
+
+    def get(self, name):
+        if self.missing_container:
+            raise docker.errors.NotFound("no such container")
+        return mock.Mock(attrs={"Image": "sha256:old", "Config": {"Cmd": ["sleep", "5"], "Env": ["A=1"], "Labels": {}},
+                                "HostConfig": {"Memory": 0, "NetworkMode": "default", "PortBindings": {}, "RestartPolicy": {}},
+                                "Mounts": [], "Name": "/web"})
+
+
+PASSED = {"passed": True, "reason": "it kept running for 5 s", "elapsed": 5.0, "name": "t", "evidence": None,
+          "findings": [], "error": False}
+FAILED = {"passed": False, "reason": "it exited with code 127 after 2 s", "elapsed": 2.0, "name": "t", "error": False,
+          "evidence": {"exit_code": 127, "logs": "x" * 5000, "error": ""},
+          "findings": [{"cause": "The image has no 'node' program", "fix": "Use FROM node:20-slim", "command": ""}]}
+
+
+class CheckCase(ApiTestCase):
+    """Shared set-up for the pre-deploy check tests: a fake Docker and a helper that starts a check."""
+
+    def setUp(self):
+        super().setUp()
+        self.server.docker_factory = lambda: FakeDockerClient()
+
+    def start(self, **body):
+        body.setdefault("image", "myapp:2")
+        return self.request("POST", "/api/checks", body)
+
+
+class CheckTests(CheckCase):
+    def run_with(self, result, **body):
+        with mock.patch("sentinel.interface.api.preflight.run_candidate", return_value=result) as run:
+            status, _, payload = self.start(**body)
+            self.assertEqual(status, 202)
+            final = wait_for_check(self, payload["check"]["id"])
+        return final, run
+
+    def test_a_passing_check(self):
+        final, run = self.run_with(PASSED, container="web", wait=5)
+        self.assertEqual(final["state"], "passed")
+        self.assertEqual(final["reason"], "it kept running for 5 s")
+        args, keywords = run.call_args
+        self.assertEqual(args[1], "myapp:2")
+        self.assertEqual(args[2]["environment"], {"A": "1"})           # the container's settings were copied
+        self.assertEqual(args[3], 5.0)
+        self.assertEqual(keywords["base"], "web")
+
+    def test_a_failing_check_carries_the_diagnosis_and_a_short_log(self):
+        final, _ = self.run_with(FAILED)
+        self.assertEqual(final["state"], "failed")
+        self.assertEqual(final["exit_code"], 127)
+        self.assertIn("no 'node' program", final["findings"][0]["cause"])
+        self.assertEqual(len(final["logs"]), 4000)
+
+    def test_a_test_that_could_not_run_is_an_error_not_a_verdict(self):
+        final, _ = self.run_with(dict(PASSED, passed=False, error=True, reason="the image is not on this machine"))
+        self.assertEqual(final["state"], "error")
+
+    def test_docker_trouble_always_ends_in_a_final_state(self):
+        self.server.docker_factory = mock.Mock(side_effect=ConnectionError("no socket"))
+        status, _, payload = self.start()
+        final = wait_for_check(self, payload["check"]["id"])
+        self.assertEqual(final["state"], "error")
+        self.assertIn("no socket", final["reason"])
+
+    def test_an_unknown_container_is_reported(self):
+        self.server.docker_factory = lambda: FakeDockerClient(missing_container=True)
+        status, _, payload = self.start(container="ghost")
+        final = wait_for_check(self, payload["check"]["id"])
+        self.assertEqual(final["state"], "error")
+        self.assertIn("no container called 'ghost'", final["reason"])
+
+    def test_input_is_checked_before_anything_runs(self):
+        bad = [{"image": ""}, {"image": "--privileged"}, {"image": "a b"}, {"image": "x;rm -rf /"}, {"image": 5},
+               {"image": "a" * 300}, {"image": "ok:1", "container": "../etc"}, {"image": "ok:1", "container": "-x"},
+               {"image": "ok:1", "wait": 0}, {"image": "ok:1", "wait": 9999}, {"image": "ok:1", "wait": "30"},
+               {"image": "ok:1", "wait": True}, {"image": "ok:1", "one_shot": "yes"}]
+        for body in bad:
+            self.assertEqual(self.request("POST", "/api/checks", body)[0], 400, body)
+        for good in ("myapp:2", "ghcr.io/me/app:1.2", "app@sha256:" + "a" * 64, "nginx"):
+            with mock.patch("sentinel.interface.api.preflight.run_candidate", return_value=PASSED):
+                status, _, payload = self.start(image=good)
+                self.assertEqual(status, 202, good)
+                wait_for_check(self, payload["check"]["id"])
+
+    def test_only_one_check_runs_at_a_time(self):
+        release = threading.Event()
+
+        def slow(*args, **keywords):
+            release.wait(5)
+            return PASSED
+
+        with mock.patch("sentinel.interface.api.preflight.run_candidate", side_effect=slow):
+            status, _, first = self.start()
+            self.assertEqual(status, 202)
+            self.assertEqual(self.start()[0], 409)
+            running = self.request("GET", "/api/checks/" + first["check"]["id"])[2]["check"]
+            self.assertEqual(running["state"], "running")
+            self.assertLessEqual(running["elapsed"], running["wait"])
+            release.set()
+            wait_for_check(self, first["check"]["id"])
+        self.assertEqual(self.start()[0], 202)           # free again
+
+    def test_unknown_check_is_404_and_old_ones_are_forgotten(self):
+        self.assertEqual(self.request("GET", "/api/checks/deadbeef")[0], 404)
+        with mock.patch("sentinel.interface.api.preflight.run_candidate", return_value=PASSED):
+            ids = []
+            for _ in range(7):
+                ids.append(self.start()[2]["check"]["id"])
+                wait_for_check(self, ids[-1])
+        self.assertEqual(self.request("GET", "/api/checks/" + ids[0])[0], 404)
+        self.assertEqual(self.request("GET", "/api/checks/" + ids[-1])[0], 200)
+
+    def test_check_events_are_in_the_activity_log(self):
+        self.run_with(PASSED)
+        text = " ".join(e["message"] for e in store.load_events(20))
+        self.assertIn("Pre-deploy check of myapp:2 started", text)
+        self.assertIn("passed", text)
+
+
+class ReplaceTests(CheckCase):
+    def passed_check(self, container="web"):
+        with mock.patch("sentinel.interface.api.preflight.run_candidate", return_value=PASSED):
+            _, _, payload = self.start(container=container, wait=5)
+            return wait_for_check(self, payload["check"]["id"])
+
+    def replace(self, check_id, body=None, ansible=True, outcome=(True, "replaced web")):
+        with mock.patch("sentinel.interface.api.automation.ansible_available", return_value=ansible), \
+                mock.patch("sentinel.interface.api.preflight.replace_container", return_value=outcome) as replacer:
+            result = self.request("POST", "/api/checks/" + check_id + "/replace", {"confirm": True} if body is None else body)
+        return result, replacer
+
+    def test_replacing_needs_an_explicit_confirm(self):
+        check = self.passed_check()
+        for body in ({}, {"confirm": "yes"}, {"confirm": False}):
+            (status, _, _), replacer = self.replace(check["id"], body)
+            self.assertEqual(status, 400, body)
+            replacer.assert_not_called()
+
+    def test_a_passed_check_replaces_the_container_once(self):
+        check = self.passed_check()
+        (status, _, payload), replacer = self.replace(check["id"])
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["message"], "replaced web")
+        replacer.assert_called_once()
+        self.assertEqual(replacer.call_args[0][1:], ("web", "myapp:2"))
+        self.assertEqual(payload["check"]["replaced"]["ok"], True)
+        (status, _, _), replacer = self.replace(check["id"])
+        self.assertEqual(status, 409)                      # not a second time
+        replacer.assert_not_called()
+
+    def test_a_failed_replacement_can_be_tried_again(self):
+        check = self.passed_check()
+        (status, _, payload), _ = self.replace(check["id"], outcome=(False, "the replacement failed; put back"))
+        self.assertEqual(status, 409)
+        self.assertFalse(payload["ok"])
+        (status, _, _), _ = self.replace(check["id"])
+        self.assertEqual(status, 200)
+
+    def test_only_a_passed_check_with_a_container_can_replace(self):
+        with mock.patch("sentinel.interface.api.preflight.run_candidate", return_value=FAILED):
+            failed = wait_for_check(self, self.start(container="web")[2]["check"]["id"])
+        (status, _, _), replacer = self.replace(failed["id"])
+        self.assertEqual(status, 409)
+        no_container = self.passed_check(container="")
+        (status, _, _), replacer = self.replace(no_container["id"])
+        self.assertEqual(status, 409)
+        replacer.assert_not_called()
+
+    def test_without_ansible_it_says_so_and_changes_nothing(self):
+        check = self.passed_check()
+        (status, _, payload), replacer = self.replace(check["id"], ansible=False)
+        self.assertEqual(status, 409)
+        self.assertIn("Ansible", payload["error"])
+        replacer.assert_not_called()
+
+    def test_the_view_tells_the_page_whether_replacing_is_possible(self):
+        with mock.patch("sentinel.interface.api.automation.ansible_available", return_value=True):
+            check = self.passed_check()
+            self.assertTrue(self.request("GET", "/api/checks/" + check["id"])[2]["check"]["can_replace"])
+        with mock.patch("sentinel.interface.api.automation.ansible_available", return_value=False):
+            self.assertFalse(self.request("GET", "/api/checks/" + check["id"])[2]["check"]["can_replace"])
+
+    def test_a_crash_during_replacing_is_reported_and_logged(self):
+        check = self.passed_check()
+        self.server.docker_factory = mock.Mock(side_effect=ConnectionError("gone"))
+        with mock.patch("sentinel.interface.api.automation.ansible_available", return_value=True):
+            status, _, payload = self.request("POST", "/api/checks/" + check["id"] + "/replace", {"confirm": True})
+        self.assertEqual(status, 409)
+        self.assertIn("gone", payload["message"])
+
+
+class NotifyChannelTests(ApiTestCase):
+    def test_webhook_test_needs_an_address(self):
+        _, _, payload = self.request("POST", "/api/notify/test", {"channel": "webhook"})
+        self.assertFalse(payload["ok"])
+        self.assertIn("No webhook address", payload["message"])
+
+    def test_webhook_test_posts_the_real_payload_shape(self):
+        sent = []
+        with mock.patch.dict(os.environ, {"WEBHOOK_URL": "https://hooks.example/x"}), \
+                mock.patch("sentinel.interface.api.webhook.send", side_effect=lambda payload: sent.append(payload)):
+            _, _, payload = self.request("POST", "/api/notify/test", {"channel": "webhook"})
+        self.assertTrue(payload["ok"])
+        self.assertEqual(sorted(sent[0]), ["container", "kind", "lines", "source", "text", "time", "title"])
+
+    def test_webhook_failure_is_a_normal_answer_without_the_secret_address(self):
+        from sentinel.notifications import webhook as hook
+        with mock.patch.dict(os.environ, {"WEBHOOK_URL": "https://hooks.example/SECRET"}), \
+                mock.patch("sentinel.interface.api.webhook.send", side_effect=hook.WebhookError("hooks.example answered HTTP 404", 404)):
+            status, _, payload = self.request("POST", "/api/notify/test", {"channel": "webhook"})
+        self.assertEqual(status, 200)
+        self.assertFalse(payload["ok"])
+        self.assertNotIn("SECRET", json.dumps(payload))
+
+    def test_email_test_checks_the_address_and_the_mail_server(self):
+        self.assertEqual(self.request("POST", "/api/notify/test", {"channel": "email"})[0], 400)
+        self.assertEqual(self.request("POST", "/api/notify/test", {"channel": "email", "to": "nope"})[0], 400)
+        _, _, payload = self.request("POST", "/api/notify/test", {"channel": "email", "to": "a@b.com"})
+        self.assertFalse(payload["ok"])
+        self.assertIn("No mail server", payload["message"])
+        with mock.patch.dict(os.environ, {"SENTINEL_SMTP_HOST": "mail.example"}), \
+                mock.patch("sentinel.interface.api.mailer.send_email") as send:
+            _, _, payload = self.request("POST", "/api/notify/test", {"channel": "email", "to": "a@b.com"})
+        self.assertTrue(payload["ok"])
+        send.assert_called_once()
+        with mock.patch.dict(os.environ, {"SENTINEL_SMTP_HOST": "mail.example"}), \
+                mock.patch("sentinel.interface.api.mailer.send_email", side_effect=OSError("refused")):
+            _, _, payload = self.request("POST", "/api/notify/test", {"channel": "email", "to": "a@b.com"})
+        self.assertFalse(payload["ok"])
+
+    def test_unknown_channel_is_a_400(self):
+        self.assertEqual(self.request("POST", "/api/notify/test", {"channel": "sms"})[0], 400)
+
+    def test_telegram_stays_the_default_channel(self):
+        _, _, payload = self.request("POST", "/api/notify/test", {})
+        self.assertEqual(payload["channel"], "telegram")
+        self.assertFalse(payload["ok"])

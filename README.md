@@ -7,6 +7,28 @@ A lightweight tool that runs on your own machine and watches your Docker contain
 
 > **Status: alpha.** Tested on Linux (Fedora). By default `sentinel watch` **changes containers** to recover them; use `--no-recover` to only diagnose and notify.
 
+## Quick start
+
+You need Python 3.9+, and Docker running with your user in the `docker` group (Linux: `sudo usermod -aG docker $USER`, then log in again).
+
+```bash
+pipx install docker-sentinel      # or: pip install docker-sentinel
+sentinel gui                      # opens the interface in your browser
+```
+
+1. Run `sentinel gui` and keep that terminal open. It opens your browser with a private link (only your computer can reach it). Always use that link: the plain address does not work.
+2. On the **Home** page choose **Monitor only** (diagnose and alert, never change a container) or **Monitor + recover** (also fixes safe failures), and click **Start**.
+3. Click any container to see what went wrong, what changed since it last worked, and the recovery report.
+4. Before deploying a new image, open **Pre-deploy check** and test it.
+
+No `.env` file and no virtual environment are needed for this. Monitoring stops when you close the `sentinel gui` terminal.
+
+**Just want to see it work?** Run `sentinel demo`. It uses a fake app and takes about 10 seconds.
+
+**Want alerts on Telegram or email?** Optional: copy [`.env.example`](.env.example) to `.env`, fill in the bot token and mailbox once, then each person adds their own address in **Settings**. Details in [Alerts from the interface](#alerts-from-the-interface).
+
+**Want automatic recovery?** Also install Ansible: `sudo apt install ansible` (or `sudo dnf install ansible`), then `ansible-galaxy collection install community.docker`.
+
 ## What it does
 
 Docker only says `Exited (1) 3 seconds ago`. Sentinel answers the real question:
@@ -62,7 +84,7 @@ sentinel gui                   # graphical interface in your browser (no termina
 
 ### Graphical interface
 
-`sentinel gui` starts a small local web page and opens it in your browser (it prints a private link; only your computer can reach it). From there you can start or stop monitoring (monitor-only or automatic recovery), see containers, problems with their fix, the recovery history and the activity log, manage Telegram users, change settings (alert tokens, limits) and back up or clean the database. Monitoring keeps running while the page is closed, as long as the `sentinel gui` window is open. More: [docs/GUI.md](docs/GUI.md).
+`sentinel gui` starts a small local web page and opens it in your browser (it prints a private link; only your computer can reach it). From there you can start or stop monitoring (monitor only or automatic recovery), see every container and its problems and fixes, read a full recovery report for each problem, test a new image before deploying it, set up alerts (Telegram, email, webhook), and back up or clean the database. Monitoring keeps running while the page is closed, as long as the `sentinel gui` window is open. More: [docs/GUI.md](docs/GUI.md).
 
 | Command | Purpose |
 |---|---|
@@ -82,6 +104,10 @@ Tickets are stored in `~/.docker-sentinel/sentinel.db` (Windows: `%LOCALAPPDATA%
 3. Run `sentinel watch`. Each user opens the printed bot link, presses **Start**, shares their phone number, then uses `/alerts`, `/containers`, `/mute 2h`.
 
 Without a token, alerts are printed in the terminal only.
+
+### Alerts from the interface
+
+The accounts that **send** alerts (the Telegram bot token and the mailbox) are set up once by whoever runs DockerSentinel: copy [`.env.example`](.env.example) to `.env` and fill it in (`.env` is ignored by git). After that, a person only opens **Settings** in `sentinel gui` and types where they want alerts: an email address, a phone number for Telegram, and/or a webhook address. See [docs/GUI.md](docs/GUI.md).
 
 **What it handles:** which failures it fixes by itself and which it only reports: [sentinel/WHAT_IT_HANDLES.md](sentinel/WHAT_IT_HANDLES.md).
 

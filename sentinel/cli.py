@@ -23,6 +23,7 @@ the notifier (Telegram) together.
 """
 
 import argparse
+import os
 import sys
 import threading
 import time
@@ -454,7 +455,7 @@ def run_users(arguments):
 def main():
     # Settings from a ".env" file in the current folder (for example
     # WEBHOOK_URL). A setting already set in the terminal is never replaced.
-    envfile.load_env_file()
+    envfile.load_default_files(os.path.dirname(store.get_db_path()))
     # Settings saved in the interface (never override a real environment variable).
     config.apply()
 

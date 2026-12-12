@@ -48,6 +48,16 @@ STOP_TIMEOUT_SECONDS = 10
 PRUNE_EVERY_SECONDS = 24 * 60 * 60
 
 PREFIX = re.compile(r"^\[([a-z]+)\]\s*")
+EXIT_CODE = re.compile(r"^Exited \((-?\d+)\)")
+
+
+def exit_code_from_status(status):
+    """
+    The exit code in a Docker status text ("Exited (137) 5 minutes ago" -> 137),
+    or None when the container has not exited (or the text has no code).
+    """
+    match = EXIT_CODE.match(status or "")
+    return int(match.group(1)) if match else None
 
 
 class Watcher:
@@ -459,6 +469,8 @@ class Watcher:
                 "image": item.get("Image", ""),
                 "state": item.get("State", ""),
                 "status": text,
+                "exit_code": exit_code_from_status(text),
+                "created": item.get("Created"),
                 "health": health,
                 "app_key": app_key,
                 "archived": naming.is_archived(name),

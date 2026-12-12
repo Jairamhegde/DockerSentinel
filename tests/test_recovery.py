@@ -8,6 +8,7 @@ variables. Pure logic only: no Docker, no Ansible, no network needed.
 import os
 import sys
 import unittest
+from unittest import mock
 from datetime import datetime, timedelta
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -386,3 +387,46 @@ class PullRetryVarsTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AlertFilterTests(unittest.TestCase):
+    """Alerts the user switched off in Settings are not sent on any channel."""
+
+    def setUp(self):
+        patcher = mock.patch.dict(os.environ)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        os.environ.pop("SENTINEL_ALERT_KINDS", None)
+        os.environ.pop("WEBHOOK_URL", None)
+        os.environ.pop("SENTINEL_TELEGRAM_TOKEN", None)
+
+    def test_alert_enabled(self):
+        self.assertTrue(notifier.alert_enabled("failed"))
+        os.environ["SENTINEL_ALERT_KINDS"] = "failed,recovered"
+        self.assertTrue(notifier.alert_enabled("failed"))
+        self.assertFalse(notifier.alert_enabled("memory_leak"))
+        os.environ["SENTINEL_ALERT_KINDS"] = "none"
+        self.assertFalse(notifier.alert_enabled("failed"))
+
+    def test_system_messages_are_never_switched_off(self):
+        os.environ["SENTINEL_ALERT_KINDS"] = "none"
+        self.assertTrue(notifier.alert_enabled("info"))
+        self.assertTrue(notifier.alert_enabled("admin"))
+
+    def send(self, kind):
+        shown = []
+        sender = notifier.Notifier(printer=shown.append, find_recipients=lambda *a: [], find_subscribers=lambda: [])
+        try:
+            sender.notify(kind, "web crashed", ["Cause: x"], container="web")
+        finally:
+            sender.close()
+        return shown
+
+    def test_a_switched_off_alert_is_dropped_before_any_channel(self):
+        os.environ["SENTINEL_ALERT_KINDS"] = "recovered"
+        with mock.patch.object(notifier.webhook, "is_configured", return_value=True):
+            self.assertEqual(self.send("failed"), [])           # dropped: nothing shown, nothing queued
+        self.assertNotEqual(self.send("recovered"), [])         # still sent
+
+    def test_everything_is_sent_by_default(self):
+        self.assertNotEqual(self.send("failed"), [])

@@ -126,6 +126,31 @@ class EnvFileLoadTests(unittest.TestCase):
     def test_missing_file_is_not_an_error(self):
         self.assertEqual(envfile.load_env_file("/no/such/file.env", {}), [])
 
+    def test_the_default_places_are_the_current_folder_then_the_data_folder(self):
+        here = tempfile.mkdtemp()
+        data = tempfile.mkdtemp()
+        with open(os.path.join(here, ".env"), "w", encoding="utf-8") as handle:
+            handle.write("A=from-here\nSHARED=from-here\n")
+        with open(os.path.join(data, ".env"), "w", encoding="utf-8") as handle:
+            handle.write("B=from-data\nSHARED=from-data\n")
+        previous = os.getcwd()
+        os.chdir(here)
+        try:
+            environ = {}
+            added = envfile.load_default_files(data, environ)
+        finally:
+            os.chdir(previous)
+        self.assertEqual(sorted(added), ["A", "B", "SHARED"])
+        self.assertEqual(environ, {"A": "from-here", "B": "from-data", "SHARED": "from-here"})   # the first place wins
+
+    def test_a_missing_data_folder_is_fine(self):
+        previous = os.getcwd()
+        os.chdir(tempfile.mkdtemp())            # a folder without a ".env"
+        try:
+            self.assertEqual(envfile.load_default_files("/no/such/folder", {}), [])
+        finally:
+            os.chdir(previous)
+
     def test_a_folder_instead_of_a_file_is_not_an_error(self):
         self.assertEqual(envfile.load_env_file(tempfile.gettempdir(), {}), [])
 

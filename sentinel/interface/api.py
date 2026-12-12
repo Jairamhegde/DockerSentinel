@@ -13,8 +13,11 @@ copied to interface/static/) talks to this file over JSON:
     GET/PUT /api/settings                 settings (secrets are never sent back)
     GET  /api/db                          database health
     POST /api/db/backup | prune | truncate
-    GET/POST /api/users, DELETE /api/users/<phone>, GET /api/subscribers
-    POST /api/notify/test                 send a test Telegram message
+    GET/POST /api/users, DELETE /api/users/<phone>    Telegram recipients (+ the bot's name)
+    GET/POST /api/subscribers, DELETE /api/subscribers/<email>    email recipients
+    POST /api/notify/test                 send a test message on one channel
+    POST /api/checks, GET /api/checks/<id>, POST /api/checks/<id>/replace
+                                          pre-deploy check of a new image
 
 Why it is safe to run next to a browser (the API can restart containers, so
 a random website must not be able to drive it):
@@ -34,13 +37,17 @@ import platform
 import re
 import secrets
 import threading
+import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import docker
+
 from sentinel import config
 from sentinel.accounts import subscribers, users
+from sentinel.monitoring import tracker
 from sentinel.notifications import bot, notifier, webhook, mailer
-from sentinel.recovery import automation
+from sentinel.recovery import automation, preflight
 from sentinel.storage import store
 
 
@@ -60,6 +67,7 @@ CONTENT_TYPES = {
     ".png": "image/png",
     ".ico": "image/x-icon",
     ".woff2": "font/woff2",
+    ".woff": "font/woff",
     ".txt": "text/plain; charset=utf-8",
 }
 
@@ -72,6 +80,12 @@ MISSING_FRONTEND = (
     "<pre>cd frontend\nnpm install\nnpm run build</pre>"
     "<p>Installed copies of DockerSentinel already include the built page.</p></body>"
 )
+
+
+# What a pre-deploy check may be asked to test. Strict on purpose: these values reach Docker.
+IMAGE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}$")
+CONTAINER_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
+CHECKS_KEPT = 5
 
 
 class ApiError(Exception):
@@ -138,17 +152,22 @@ class ApiServer:
 
     HOST = "127.0.0.1"
 
-    def __init__(self, watcher, port=8765, token=None, static_dir=None):
+    def __init__(self, watcher, port=8765, token=None, static_dir=None, docker_factory=None):
         """
         watcher     the Watcher that is started / stopped / read
         port        preferred port; if it is busy the next free one is used
         token       the session token (random by default; tests pass their own)
         static_dir  folder with the built page (defaults to interface/static)
+        docker_factory  makes a Docker client for pre-deploy checks (replaced in tests)
         """
         self.watcher = watcher
         self.preferred_port = port
         self.token = token or secrets.token_urlsafe(24)
         self.static_dir = static_dir or STATIC_DIR
+        self.docker_factory = docker_factory or (lambda: docker.from_env(timeout=120))
+        self.checks = {}                # id -> pre-deploy check (see start_check)
+        self.checks_lock = threading.Lock()
+        self.bot_cache = (0.0, "")      # (when it was asked, the bot's name): asking Telegram is slow
         self.httpd = None
         self.thread = None
         self.port = None
@@ -236,7 +255,12 @@ class ApiServer:
             ("POST", r"/api/users", self.post_user),
             ("DELETE", r"/api/users/([^/]+)", self.delete_user),
             ("GET", r"/api/subscribers", self.get_subscribers),
+            ("POST", r"/api/subscribers", self.post_subscriber),
+            ("DELETE", r"/api/subscribers/([^/]+)", self.delete_subscriber),
             ("POST", r"/api/notify/test", self.post_notify_test),
+            ("POST", r"/api/checks", self.start_check),
+            ("GET", r"/api/checks/([0-9a-f]+)", self.get_check),
+            ("POST", r"/api/checks/([0-9a-f]+)/replace", self.replace_check),
         ]
 
     def dispatch(self, method, path, query, body):
@@ -352,6 +376,10 @@ class ApiServer:
         alert settings to take effect (restart_required says so).
         """
         updates = need_object(body)
+        for key in updates:
+            field = config.FIELDS_BY_KEY.get(key)
+            if field is not None and field.get("gui") is False:
+                raise ApiError(400, field["label"] + " is set by whoever runs DockerSentinel, in the .env file. It cannot be changed here.")
         try:
             config.save(updates)
         except config.ConfigError as error:
@@ -421,7 +449,25 @@ class ApiServer:
                 "muted_until": user["muted_until"],
                 "registered_at": user["registered_at"],
             })
-        return 200, {"users": rows}
+        return 200, {"users": rows, "configured": notifier.is_configured(), "bot": self.telegram_bot_name()}
+
+    def telegram_bot_name(self):
+        """
+        The Telegram bot's user name (people open t.me/<name> and press Start), or "" when
+        the bot is not set up or Telegram cannot be reached. The answer is kept for 10 minutes
+        (1 minute after a failure), because asking Telegram takes a network round trip.
+        """
+        if not notifier.is_configured():
+            return ""
+        asked, name = self.bot_cache
+        if time.monotonic() - asked < (600 if name else 60) and asked > 0:
+            return name
+        try:
+            name = bot.bot_username()
+        except Exception:
+            name = ""
+        self.bot_cache = (time.monotonic(), name)
+        return name
 
     def post_user(self, query, body):
         """POST /api/users {"phone", "name", "admin"}: allow a phone number to register."""
@@ -459,19 +505,64 @@ class ApiServer:
             })
         return 200, {"subscribers": rows}
 
+    def post_subscriber(self, query, body):
+        """
+        POST /api/subscribers {"email"}: start sending email alerts to this address. (The name
+        is taken from the part before the "@"; people who sign up on the web page give their own.)
+        """
+        options = need_object(body)
+        email = options.get("email")
+        if not isinstance(email, str) or "@" not in email:
+            raise ApiError(400, "Enter an email address.")
+        email = email.strip().lower()
+        existing = {item["email"] for item in subscribers.list_all() if item["active"]}
+        try:
+            item = subscribers.sign_up(email.split("@")[0][:80] or "recipient", email, False)
+        except subscribers.SignupError as error:
+            raise ApiError(400, str(error))
+        return (200 if item["email"] in existing else 201), {"email": item["email"]}
+
+    def delete_subscriber(self, query, body, email):
+        """DELETE /api/subscribers/<email>: stop sending email alerts to this address."""
+        email = urllib.parse.unquote(email).strip().lower()
+        if email not in {item["email"] for item in subscribers.list_all() if item["active"]}:
+            raise ApiError(404, "That address is not receiving alerts.")
+        subscribers.unsubscribe_email(email)
+        return 200, {"removed": True}
+
     def post_notify_test(self, query, body):
         """
-        POST /api/notify/test: send a test message to every registered
-        Telegram user and report who got it.
+        POST /api/notify/test {"channel": "telegram" | "webhook" | "email", "to": address}:
+        send one test message on that channel, using the SAVED settings.
+        Always answers 200 with {"channel", "ok", "message"}; a channel that is not set
+        up or refuses the message is a normal answer ("ok": false), not a server error.
+        Telegram also reports "configured", "bot", "sent" and "failed".
+        """
+        options = need_object(body)
+        channel = options.get("channel", "telegram")
+        if channel == "telegram":
+            return 200, self.test_telegram()
+        if channel == "webhook":
+            return 200, self.test_webhook()
+        if channel == "email":
+            to = options.get("to")
+            if not isinstance(to, str) or not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", to.strip()) or len(to) > 200:
+                raise ApiError(400, "Enter the email address to send the test to.")
+            return 200, self.test_email(to.strip())
+        raise ApiError(400, "Unknown channel. Use telegram, webhook or email.")
+
+    def test_telegram(self):
+        """
+        Send a test message to every registered Telegram user.
         """
         if not notifier.is_configured():
-            return 200, {"configured": False, "sent": [], "failed": [],
-                         "message": "The Telegram bot token is not set (Settings)."}
+            return {"channel": "telegram", "ok": False, "configured": False, "sent": [], "failed": [],
+                    "message": "The Telegram bot token is not set (Settings)."}
 
         username = bot.bot_username()
         if username == "":
-            return 200, {"configured": True, "bot": "", "sent": [], "failed": [],
-                         "message": "Telegram refused the token. Check it in Settings."}
+            return {"channel": "telegram", "ok": False, "configured": True, "bot": "", "sent": [], "failed": [],
+                    "message": "Telegram refused the token. Check it in Settings."}
 
         text = notifier.format_message("info", "test message", [
             "Telegram alerts are working. Send /status to see what you receive.",
@@ -486,7 +577,184 @@ class ApiServer:
                 sent.append(user["name"])
             except notifier.TelegramError as error:
                 failed.append({"name": user["name"], "error": str(error)})
-        return 200, {"configured": True, "bot": username, "sent": sent, "failed": failed, "message": ""}
+
+        if sent:
+            message = "Sent to " + ", ".join(sent) + "."
+        else:
+            message = "The bot works, but nobody has registered yet. Allow a number below, then open the bot."
+        if failed:
+            message += " Failed for: " + ", ".join(item["name"] for item in failed) + "."
+        return {"channel": "telegram", "ok": bool(sent) and not failed, "configured": True, "bot": username,
+                "sent": sent, "failed": failed, "message": message}
+
+    def test_webhook(self):
+        """
+        Post a test message to the saved webhook address.
+        """
+        if not webhook.is_configured():
+            return {"channel": "webhook", "ok": False, "message": "No webhook address is set (Settings)."}
+
+        text = notifier.format_message("info", "test message", ["The webhook is working."])
+        payload = webhook.build_payload("info", "test message", ["The webhook is working."], "", text)
+        try:
+            webhook.send(payload)
+        except webhook.WebhookError as error:
+            return {"channel": "webhook", "ok": False, "message": str(error)}
+        return {"channel": "webhook", "ok": True, "message": "The test message was delivered."}
+
+    def test_email(self, to):
+        """
+        Send a test email to `to` through the saved mail server.
+        """
+        if not mailer.is_configured():
+            return {"channel": "email", "ok": False, "message": "No mail server is set (Settings)."}
+
+        try:
+            mailer.send_email(to, "DockerSentinel test message", "Email alerts are working.")
+        except Exception as error:
+            return {"channel": "email", "ok": False, "message": "Could not send: " + type(error).__name__ + ": " + str(error)[:160]}
+        return {"channel": "email", "ok": True, "message": "The test email was sent to " + to + "."}
+
+    # -- pre-deploy checks ---------------------------------------------------
+
+    def check_view(self, job):
+        """
+        One pre-deploy check as the page may see it. While it runs, "elapsed" is
+        measured from the clock; afterwards it is the time the test really took.
+        """
+        running = job["state"] == "running"
+        elapsed = time.monotonic() - job["started"] if running else job["elapsed"]
+        return {
+            "id": job["id"], "image": job["image"], "container": job["container"], "wait": job["wait"],
+            "state": job["state"], "elapsed": round(min(elapsed, job["wait"]) if running else elapsed, 1),
+            "reason": job["reason"], "findings": job["findings"], "exit_code": job["exit_code"],
+            "logs": job["logs"], "replaced": job["replaced"],
+            "can_replace": job["state"] == "passed" and bool(job["container"]) and job["replaced"] is None
+                           and automation.ansible_available(),
+        }
+
+    def start_check(self, query, body):
+        """
+        POST /api/checks {"image", "container"?, "wait"?, "one_shot"?}: start a pre-deploy
+        check of a new image in a background thread and answer 202 with its id. Only one
+        check runs at a time. Poll GET /api/checks/<id> for the result.
+        """
+        options = need_object(body)
+
+        image = options.get("image")
+        if not isinstance(image, str) or not IMAGE_NAME.match(image.strip()):
+            raise ApiError(400, "Enter an image name such as myapp:2.")
+        image = image.strip()
+
+        container = options.get("container") or ""
+        if container != "" and (not isinstance(container, str) or not CONTAINER_NAME.match(container)):
+            raise ApiError(400, "That is not a valid container name.")
+
+        wait = options.get("wait", tracker.GOOD_AFTER_SECONDS)
+        if isinstance(wait, bool) or not isinstance(wait, (int, float)) or not 1 <= wait <= 600:
+            raise ApiError(400, "'wait' must be between 1 and 600 seconds.")
+
+        one_shot = options.get("one_shot", False)
+        if not isinstance(one_shot, bool):
+            raise ApiError(400, "'one_shot' must be true or false.")
+
+        job = {
+            "id": secrets.token_hex(4), "image": image, "container": container, "wait": float(wait),
+            "one_shot": one_shot, "state": "running", "started": time.monotonic(), "elapsed": 0.0,
+            "reason": "", "findings": [], "exit_code": None, "logs": "", "replaced": None, "replacing": False,
+        }
+        with self.checks_lock:
+            if any(item["state"] == "running" for item in self.checks.values()):
+                raise ApiError(409, "Another check is still running. Wait for it to finish.")
+            self.checks[job["id"]] = job
+            for old in sorted(self.checks.values(), key=lambda item: item["started"])[:-CHECKS_KEPT]:
+                del self.checks[old["id"]]
+
+        threading.Thread(target=self.run_check, args=(job,), daemon=True).start()
+        return 202, {"check": self.check_view(job)}
+
+    def run_check(self, job):
+        """
+        Background thread of one check: run the test and record how it ended. Whatever
+        goes wrong, the check always ends in a final state, never stays "running".
+        """
+        store.save_event("info", "check", "Pre-deploy check of " + job["image"] + " started.")
+        try:
+            client = self.docker_factory()
+            client.ping()
+
+            settings = {}
+            if job["container"]:
+                try:
+                    attrs = client.containers.get(job["container"]).attrs
+                except docker.errors.NotFound:
+                    raise ApiError(404, "There is no container called '" + job["container"] + "'.")
+                try:
+                    image_config = client.images.get(attrs["Image"]).attrs["Config"]
+                except docker.errors.DockerException:
+                    image_config = {}
+                settings = preflight.candidate_settings(attrs, image_config)
+
+            result = preflight.run_candidate(client, job["image"], settings, job["wait"], one_shot=job["one_shot"],
+                                             base=job["container"] or job["image"])
+            evidence = result["evidence"] or {}
+            with self.checks_lock:
+                job.update(reason=result["reason"], findings=result["findings"], elapsed=result["elapsed"],
+                           exit_code=evidence.get("exit_code"), logs=(evidence.get("logs") or "")[-4000:],
+                           state="error" if result["error"] else "passed" if result["passed"] else "failed")
+        except ApiError as error:
+            with self.checks_lock:
+                job.update(state="error", reason=error.message)
+        except Exception as error:
+            with self.checks_lock:
+                job.update(state="error", reason="The check could not run: " + type(error).__name__ + ": " + str(error)[:160])
+
+        store.save_event("info", "check", "Pre-deploy check of " + job["image"] + ": " + job["state"] +
+                         (" (" + job["reason"] + ")" if job["reason"] else "") + ".")
+
+    def get_check(self, query, body, check_id):
+        """GET /api/checks/<id>: the state of a check (poll it every second or two)."""
+        with self.checks_lock:
+            job = self.checks.get(check_id)
+            if job is None:
+                raise ApiError(404, "There is no such check (it may be too old).")
+            return 200, {"check": self.check_view(job)}
+
+    def replace_check(self, query, body, check_id):
+        """
+        POST /api/checks/<id>/replace {"confirm": true}: replace the container of a check
+        that PASSED with the tested image. The old container is kept (stopped) as
+        "<name>-previous-<time>". Needs an explicit confirm and Ansible; it changes a container,
+        so it happens only on this deliberate request, never as part of the test.
+        """
+        options = need_object(body)
+        if options.get("confirm") is not True:
+            raise ApiError(400, "Confirm the replacement first.")
+
+        with self.checks_lock:
+            job = self.checks.get(check_id)
+            if job is None:
+                raise ApiError(404, "There is no such check (it may be too old).")
+            if job["state"] != "passed" or not job["container"]:
+                raise ApiError(409, "Only a passed check that names a container can replace it.")
+            if job["replaced"] is not None or job["replacing"]:
+                raise ApiError(409, "This check was already used to replace the container.")
+            if not automation.ansible_available():
+                raise ApiError(409, "Replacing needs Ansible, which was not found on this computer.")
+            job["replacing"] = True
+
+        try:
+            client = self.docker_factory()
+            ok, message = preflight.replace_container(client, job["container"], job["image"])
+        except Exception as error:
+            ok, message = False, "The replacement could not run: " + type(error).__name__ + ": " + str(error)[:160]
+
+        with self.checks_lock:
+            job["replacing"] = False
+            if ok:
+                job["replaced"] = {"ok": True, "message": message}
+        store.save_event("info" if ok else "warning", "check", "Replace " + job["container"] + " with " + job["image"] + ": " + message)
+        return (200 if ok else 409), {"ok": ok, "message": message, "check": self.check_view(job)}
 
 
 def make_handler(server):

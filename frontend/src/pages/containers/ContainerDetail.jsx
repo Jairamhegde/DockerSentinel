@@ -1,0 +1,81 @@
+// One container in full: facts, what happened, what changed, and the recovery report.
+
+import { get } from '../../api.js'
+import { Lamp } from '../../components.jsx'
+import { actionLabel, parseChange, plainText, resultLabel, splitFindings } from '../../format.js'
+import { usePolling } from '../../hooks.js'
+import { isUp } from './ContainerList.jsx'
+
+/** Words for the recovery label: did Sentinel fix it, does a person have to, or was nothing needed. */
+function recoveryOf(ticket, step) {
+  if (!ticket) return { label: 'No recovery needed', tone: 'idle', text: 'No problems are recorded for this container.' }
+  if (!step) return { label: 'Not recovered', tone: 'fix', text: 'No action was taken. Either monitoring is read-only, or a person has to decide.' }
+  if (step.result === 'ok' || step.result === 'recovered') return { label: 'Recovered', tone: 'run', text: actionLabel(step.action) + ': ' + plainText(step.detail) }
+  if (step.result === 'gave_up') return { label: 'Needs you', tone: 'fail', text: 'Sentinel did not guess a fix. ' + plainText(step.detail) }
+  return { label: resultLabel(step.result), tone: 'fix', text: actionLabel(step.action) + ': ' + plainText(step.detail) }
+}
+
+function Fact({ label, value, bad, mono }) {
+  return (
+    <div>
+      <div className="fact-label">{label}</div>
+      <div className={'fact-value' + (bad ? ' bad' : '') + (mono ? ' mono' : '')}>{value}</div>
+    </div>
+  )
+}
+
+/** `row` is the container with its `ticket` (newest problem) and `step` (newest action), either may be null. */
+export default function ContainerDetail({ row, onBack }) {
+  const ticket = row.ticket
+  // The list only has the short ticket, so the full one (with "what changed") is loaded here.
+  const full = usePolling(() => (ticket ? get('/api/tickets/' + ticket.id) : Promise.resolve(null)), 0, [ticket ? ticket.id : 0])
+  const { change } = splitFindings(full.data ? full.data.ticket.findings : [])
+  const changes = change ? change.details.map(parseChange) : []
+  const recovery = recoveryOf(ticket, row.step)
+
+  return (
+    <section className="section">
+      <button type="button" className="btn" onClick={onBack}>&larr; All containers</button>
+      <div className={'detail' + (isUp(row) ? '' : ' stopped')}>
+        <div className="detail-band">
+          <span>{row.name}</span>
+          <Lamp tone={row.look.tone}>{row.look.lamp}</Lamp>
+        </div>
+        <div className="detail-body">
+          <div className="form-grid">
+            <Fact label="Image" value={row.image} mono />
+            <Fact label="Status" value={row.status} />
+            <Fact label="Exit code" value={ticket ? ticket.exit_code : row.exit_code == null ? 'None' : row.exit_code} bad={ticket != null && ticket.exit_code !== 0} />
+            <Fact label="Last good run" value={row.last_good ? row.last_good.replace('T', ' ').slice(0, 16) : 'Not recorded'} />
+          </div>
+
+          <div>
+            <h3>What happened</h3>
+            <p>{ticket ? ticket.cause || ticket.error : 'Nothing has gone wrong with this container.'}</p>
+            {ticket && ticket.oom_killed ? <p>It ran out of memory.</p> : null}
+          </div>
+
+          {changes.length > 0 ? (
+            <div>
+              <h3>What changed since the last good run</h3>
+              <ul>
+                {changes.map((item, index) => (
+                  <li key={index}>{item.item === 'Change' ? item.now : item.item + ': ' + item.before + ' became ' + item.now}</li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+
+          <div className="detail-report">
+            <div className="detail-report-head">
+              <h3>Recovery report</h3>
+              <Lamp tone={recovery.tone}>{recovery.label}</Lamp>
+            </div>
+            <p>{recovery.text}</p>
+            {ticket ? <a href={'#/reports/' + ticket.id} style={{ fontWeight: 600 }}>Open the full recovery report</a> : null}
+          </div>
+        </div>
+      </div>
+    </section>
+  )
+}

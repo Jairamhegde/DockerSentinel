@@ -541,6 +541,7 @@ who signed up (plus the phone-number users from `sentinel users`). Nothing is ha
 |---|---|---|
 | `SENTINEL_DB` | `~/.docker-sentinel/sentinel.db` | Database file. In Docker, put it on a mounted volume so it survives the container. |
 | `SENTINEL_RETENTION_DAYS` | 0 (keep forever) | Only if you set it above 0: tickets and snapshots older than this many days are deleted daily while `watch` runs. The newest good snapshot of each app is always kept. |
+| `SENTINEL_ALERT_KINDS` | all | Which alert kinds are sent: a comma list of `failed`, `failed_again`, `recovered`, `cannot_recover`, `memory_leak`, or `none`. Set it in the interface (Settings, "Notify me about"). |
 | `SENTINEL_STABLE_SECONDS` | 30 | How long a container must run healthy before it is saved as "good" (rollback target) and a recovery counts as successful. |
 | `SENTINEL_INCIDENT_MINUTES` | 10 | A failure within this time of the previous one is the same incident ("failed again", max 3 repair attempts). |
 | `SENTINEL_CRASH_THRESHOLD` | 5 | More crashes than this within the crash period: Sentinel stops repairing and alerts the owner at once ("is crashing too often"). |

@@ -57,6 +57,21 @@ def is_valid_name(name):
     return all(char.isalnum() or char == "_" for char in name)
 
 
+def load_default_files(data_dir, environ=None):
+    """
+    Load the settings files DockerSentinel looks for, in this order:
+      1. ".env" in the folder the command was started from
+      2. ".env" in `data_dir` (the folder of the database), a fixed place that also
+         works when the program is installed and started from anywhere
+    A setting found earlier, or set in the real environment, is never replaced.
+    Returns the names of the settings that were loaded.
+    """
+    loaded = []
+    for path in (".env", os.path.join(data_dir, ".env")):
+        loaded += load_env_file(path, environ)
+    return loaded
+
+
 def load_env_file(path=".env", environ=None):
     """
     Reads the file and adds its settings to the environment.

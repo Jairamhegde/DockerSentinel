@@ -52,6 +52,23 @@ class TelegramError(Exception):
         self.retry_after = retry_after
 
 
+def alert_enabled(kind):
+    """
+    False when this kind of alert was switched off in Settings (SENTINEL_ALERT_KINDS).
+    Unset means every kind is on; "none" means every kind is off. System messages
+    ("info", "admin") are never switched off: they are not alerts about containers.
+    """
+    if kind in users.SYSTEM_KINDS:
+        return True
+
+    setting = os.environ.get("SENTINEL_ALERT_KINDS", "").strip().lower()
+    if setting == "":
+        return True
+    if setting == "none":
+        return False
+    return kind in [part.strip() for part in setting.split(",")]
+
+
 def get_token():
     return os.environ.get("SENTINEL_TELEGRAM_TOKEN", "").strip()
 
@@ -157,6 +174,9 @@ class Notifier:
         self.webhook_box.put(None)
 
     def notify(self, kind, title, lines, container=None):
+        if not alert_enabled(kind):
+            return      # switched off in Settings: nothing is sent on any channel
+
         text = format_message(kind, title, lines)
 
         recipients = []

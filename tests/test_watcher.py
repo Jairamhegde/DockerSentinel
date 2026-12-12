@@ -263,6 +263,17 @@ class SayTests(WatcherTestCase):
         watcher.say("hello")
 
 
+class ExitCodeTests(unittest.TestCase):
+    def test_the_exit_code_is_read_from_the_status_text(self):
+        self.assertEqual(watcher_module.exit_code_from_status("Exited (137) 5 minutes ago"), 137)
+        self.assertEqual(watcher_module.exit_code_from_status("Exited (0) 2 hours ago"), 0)
+        self.assertEqual(watcher_module.exit_code_from_status("Exited (-1) 1 second ago"), -1)
+
+    def test_other_statuses_have_none(self):
+        for text in ("Up 3 minutes (healthy)", "Created", "Restarting (1) 5 seconds ago", "", None):
+            self.assertIsNone(watcher_module.exit_code_from_status(text), text)
+
+
 class ContainerListTests(WatcherTestCase):
     def test_rows_are_built_from_one_docker_call(self):
         client = mock.Mock()
@@ -284,6 +295,10 @@ class ContainerListTests(WatcherTestCase):
         self.assertEqual(by_name["web"]["app_key"], "name:web")
         self.assertEqual(by_name["db"]["app_key"], "compose:shop/db")
         self.assertEqual(by_name["web"]["id"], "abcdef123456")
+        self.assertIsNone(by_name["web"]["exit_code"])
+        self.assertIn("created", by_name["web"])
+        self.assertEqual(by_name["db"]["exit_code"], 1)
+        self.assertFalse(by_name["web"]["archived"])
 
     def test_docker_being_down_is_reported_not_raised(self):
         watcher = self.make()
