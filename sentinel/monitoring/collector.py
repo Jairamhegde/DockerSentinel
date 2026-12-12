@@ -11,6 +11,8 @@ Problems are handed to a callback function `on_problem(trigger, evidence)`,
 so this file does not decide what happens next (print, save, notify...).
 """
 
+import posixpath
+import tarfile
 import threading
 import time
 
@@ -22,6 +24,8 @@ from sentinel.monitoring import naming
 
 LOG_LINES = 30
 SCAN_INTERVAL = 5
+# Listing a folder means reading it as a tar stream, so stop on very large ones.
+MAX_LIST_BYTES = 20 * 1024 * 1024
 
 
 def get_build_steps(client, image_id):
@@ -37,6 +41,44 @@ def get_build_steps(client, image_id):
         return {}
 
     return changes.build_steps(history, layers)
+
+
+class ChunkReader:
+    """Lets tarfile read Docker's stream of chunks, up to MAX_LIST_BYTES."""
+
+    def __init__(self, chunks):
+        self.chunks = iter(chunks)
+        self.buffer = b""
+        self.total = 0
+
+    def read(self, size):
+        while len(self.buffer) < size and self.total < MAX_LIST_BYTES:
+            chunk = next(self.chunks, b"")
+            if not chunk:
+                break
+            self.total += len(chunk)
+            self.buffer += chunk
+        data, self.buffer = self.buffer[:size], self.buffer[size:]
+        return data
+
+
+def list_files(client, container_id, directory):
+    """
+    The names of the files directly inside `directory` of a container (it does
+    not have to be running). Nothing is written to disk. Returns [] when the
+    folder cannot be read.
+    """
+    names = []
+    try:
+        chunks, _ = client.api.get_archive(container_id, directory)
+        with tarfile.open(fileobj=ChunkReader(chunks), mode="r|") as archive:
+            for member in archive:
+                # "app/main.py" is directly inside; "app/lib/x.py" is not
+                if member.name.count("/") == 1 and not member.isdir():
+                    names.append(posixpath.basename(member.name))
+    except (docker.errors.APIError, tarfile.TarError):
+        pass        # keep what was read before the limit or the error
+    return names
 
 
 def get_evidence(client, container_id):

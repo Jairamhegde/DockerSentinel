@@ -46,6 +46,7 @@ const ACTIONS = {
   restart: 'Restart container',
   raise_memory: 'Raise memory limit',
   rollback: 'Roll back to last working image',
+  fix_command: 'Fix the start command',
   retry_pull: 'Pull the image again',
   incident: 'Outcome',
 }

@@ -33,6 +33,7 @@ PLAYBOOKS = {
     "raise_memory": "raise_memory.yml",
     "rollback": "rollback.yml",
     "retry_pull": "pull_retry.yml",
+    "fix_command": "rollback.yml",
 }
 
 TIMEOUT_SECONDS = 180
@@ -181,6 +182,21 @@ def rollback_vars(attrs, current_image_config, good_image_id):
             labels[key] = value
     if labels:
         variables["labels"] = labels
+
+    return variables
+
+
+def fix_command_vars(attrs, image_config, command, entrypoint):
+    """
+    Variables to re-create a container from its OWN image with another start
+    command (rollback.yml does the re-creating).
+    """
+    variables = rollback_vars(attrs, image_config, attrs["Image"])
+
+    for key, value in (("command", command), ("entrypoint", entrypoint)):
+        variables.pop(key, None)
+        if value:
+            variables[key] = value
 
     return variables
 

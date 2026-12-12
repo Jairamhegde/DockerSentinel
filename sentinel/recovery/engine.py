@@ -13,6 +13,8 @@ does it with an Ansible playbook (see automation.py):
       (registry unreachable, rate limit)
     temporary problem (service not ready,       restart
       health check failing, nothing changed)
+    start command cannot run (typo, wrong       fix_command: test a copy
+      file name)                                  first (see repairs.py)
     needs a human (missing env var, bad port,   give_up -> Telegram alert
       wrong command, missing file, crash loop,
       tried MAX_ATTEMPTS times already)
@@ -33,8 +35,8 @@ import threading
 from datetime import datetime, timedelta
 
 from sentinel.diagnosis import changes, rules
-from sentinel.monitoring import tracker
-from sentinel.recovery import archive
+from sentinel.monitoring import collector, tracker
+from sentinel.recovery import archive, preflight, repairs
 from sentinel.storage import store
 
 
@@ -42,6 +44,8 @@ MAX_ATTEMPTS = 3
 MAX_MEMORY_RAISES = 2
 MAX_PULL_RETRIES = 2
 MEMORY_FACTOR = 1.5
+# How long a test copy must run before a repaired start command is trusted.
+REPAIR_TEST_SECONDS = 10
 # Same stability window as the tracker uses for "good" (SENTINEL_STABLE_SECONDS).
 RECOVERED_AFTER = tracker.GOOD_AFTER_SECONDS
 # A failure within this time of the previous one belongs to the same incident
@@ -109,6 +113,7 @@ def label(action):
         "raise_memory": "raise the memory limit",
         "rollback": "roll back to the last good image",
         "retry_pull": "pull the image again",
+        "fix_command": "fix the start command",
     }.get(action, action)
 
 
@@ -453,7 +458,9 @@ class RecoveryManager:
         if good_image_id is not None and not self.image_exists(good_image_id):
             good_image_id = None
 
-        decision = decide(trigger, evidence, differences, container["info"], good_image_id, incident.tried)
+        decision = self.try_repair(container["attrs"], evidence, incident.tried)
+        if decision is None:
+            decision = decide(trigger, evidence, differences, container["info"], good_image_id, incident.tried)
         action = decision["action"]
 
         kind = "failed_again" if failed_again else "failed"
@@ -494,12 +501,15 @@ class RecoveryManager:
                 self.give_up(incident, trigger, "Cannot pull the image again: " + str(error) + ".",
                              cause_lines, findings, kind, title)
                 return
+        elif action == "fix_command":
+            variables = automation.fix_command_vars(attrs, self.image_config(attrs["Image"]),
+                                                    decision["command"], decision["entrypoint"])
         else:
             image_config = self.image_config(attrs["Image"])
             variables = automation.rollback_vars(attrs, image_config, decision["image"])
 
         kept = None
-        if action == "rollback":
+        if action in ("rollback", "fix_command"):
             kept = self.keep_failed_container(name)
             incident.kept = kept["name"] if kept else None
 
@@ -507,7 +517,7 @@ class RecoveryManager:
         ok, output = automation.run_playbook(action, variables)
 
         if not ok and kept is not None:
-            self.printer("[recovery] rollback failed; " + archive.restore(self.client, kept))
+            self.printer("[recovery] " + action + " failed; " + archive.restore(self.client, kept))
             incident.kept = None
 
         incident.tried.append(action)
@@ -527,6 +537,55 @@ class RecoveryManager:
         self.printer("[recovery] playbook FAILED:\n" + output)
         self.give_up(incident, trigger, "The Ansible playbook '" + action + "' failed: " +
                      last_line(output), cause_lines, findings, "failed_again", name + " recovery failed")
+
+    def try_repair(self, attrs, evidence, tried):
+        """
+        Propose a fixed start command and prove it on a test copy. Returns a
+        decision like decide() does, or None to let decide() handle it.
+        Monitor-only mode never gets here with a test: it creates no containers.
+        """
+        if not self.enabled or "fix_command" in tried or len(tried) >= MAX_ATTEMPTS or evidence["oom_killed"]:
+            return None
+        config = attrs.get("Config") or {}
+        if not repairs.command_is_broken(config, evidence):
+            return None
+
+        good, _ = tracker.load_runs(evidence)
+        proposals = repairs.command_repairs(
+            config, good["data"] if good else None, evidence,
+            lambda directory: collector.list_files(self.client, evidence["id"], directory))
+
+        for repair in proposals:
+            if not self.works_on_a_copy(attrs, evidence["name"], repair):
+                continue
+            if not repair["trusted"]:
+                return plan("give_up", repair["reason"] + " (a test copy worked). This is a guess, so nothing "
+                            "was changed.")
+            return plan("fix_command", repair["reason"] + " A test copy with that command worked.",
+                        command=repair["command"], entrypoint=repair["entrypoint"])
+        return None
+
+    def works_on_a_copy(self, attrs, name, repair):
+        """
+        Start a throwaway copy with the proposed command. A guessed command may
+        run a file the user never asked for, so its copy gets no network.
+        """
+        image_id = attrs["Image"]
+        settings = preflight.candidate_settings(attrs, self.image_config(image_id))
+        for key in ("command", "entrypoint"):
+            settings.pop(key, None)
+            if repair[key]:
+                settings[key] = repair[key]
+        if not repair["trusted"]:
+            settings.pop("network", None)
+            settings["network_mode"] = "none"
+
+        self.printer("[recovery] testing a fix for " + name + " on a copy: " + repair["reason"])
+        test = preflight.run_candidate(self.client, image_id, settings, REPAIR_TEST_SECONDS,
+                                       one_shot=True, base=name)
+        if not test["passed"]:
+            self.printer("[recovery] that did not work on the copy: " + test["reason"])
+        return test["passed"]
 
     def give_up(self, incident, trigger, reason, cause_lines, findings, kind=None, title=None, headline=None):
         incident.gave_up_at = datetime.now()

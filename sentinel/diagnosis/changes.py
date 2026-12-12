@@ -186,6 +186,10 @@ def flatten(attrs, build=None):
     snapshot["image.id"] = attrs["Image"]
     snapshot["command"] = join_list(config["Cmd"])
     snapshot["entrypoint"] = join_list(config["Entrypoint"])
+    # The exact argument lists, so a good start command can be put back later.
+    # Keys starting with "_" are stored but never compared (see compare()).
+    snapshot["_argv.command"] = config["Cmd"]
+    snapshot["_argv.entrypoint"] = config["Entrypoint"]
     snapshot["user"] = config["User"]
     snapshot["workdir"] = config["WorkingDir"]
     snapshot["restart"] = host["RestartPolicy"]["Name"]
@@ -246,6 +250,8 @@ def compare(good, bad):
       added   - key is new
     """
     differences = []
+    good = {key: value for key, value in good.items() if not key.startswith("_")}
+    bad = {key: value for key, value in bad.items() if not key.startswith("_")}
 
     for key in good:
         if key not in bad:

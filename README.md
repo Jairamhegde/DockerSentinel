@@ -45,7 +45,7 @@ Docker only says `Exited (1) 3 seconds ago`. Sentinel answers the real question:
 
 1. **Detects** failures: crashes, out-of-memory kills, failed starts, unhealthy checks, crash loops, memory leaks.
 2. **Diagnoses** them: explains how it failed and ranks what changed (env vars, ports, mounts, command, Dockerfile steps) since the last good run.
-3. **Recovers** (Ansible): restart, raise the memory limit, or roll back to the last good image. Cases that need a human are only reported.
+3. **Recovers** (Ansible): restart, raise the memory limit, pull the image again, roll back to the last good image, or put back a start command that worked before (tested on a copy first; a spelling guess is only reported). Cases that need a human are only reported.
 4. **Notifies** registered users on Telegram; each user picks alert types and containers, and can mute.
 
 ## Install
@@ -128,7 +128,7 @@ Python 3.9+ (standard library plus the `docker` SDK) · Docker Engine API · Ans
                                    │
                               engine.py      picks one fix from the root cause
                                    │
-                            automation.py ──► Ansible playbooks (restart / raise_memory / rollback)
+                            automation.py ──► Ansible playbooks (restart / raise_memory / rollback / pull_retry)
                                    │
                               notifier.py ──► Telegram        (bot.py, users.py, memory.py)
 ```
