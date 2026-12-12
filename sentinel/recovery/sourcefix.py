@@ -24,6 +24,7 @@ import subprocess
 from datetime import datetime
 
 from sentinel.diagnosis import changes
+from sentinel.diagnosis.redact import redact
 from sentinel.monitoring import naming
 from sentinel.recovery import preflight
 from sentinel.storage import store
@@ -39,7 +40,6 @@ TEST_SECONDS = 10
 KEYWORDS = {"command": ("CMD", "command:"), "entrypoint": ("ENTRYPOINT", "entrypoint:")}
 _DOCKER_LINE = re.compile(r"^(\s*)(CMD|ENTRYPOINT)(\s+)(.*?)(\s*)$", re.IGNORECASE)
 _COMPOSE_LINE = re.compile(r"^(\s*)(command:|entrypoint:)(\s+)(.*?)(\s*)$")
-_SECRET = re.compile(r"(?i)((?:password|passwd|secret|token|api_?key)[A-Za-z0-9_]*[\"']?\s*[=:]\s*)(\S+)")
 
 
 class SourceError(Exception):
@@ -81,11 +81,6 @@ def write_file(path, text):
 
 def fingerprint(text):
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
-
-
-def mask_secrets(text):
-    """Hide password-like values before a file is shown."""
-    return _SECRET.sub(r"\1••••", text)
 
 
 def parse_value(value, dockerfile):
@@ -183,10 +178,10 @@ def describe_source(folder, old, new):
     files = []
     for name in source_files(folder):
         text = read_file(folder, name)
-        entry = {"name": name, "text": mask_secrets(text), "hash": fingerprint(text), "changes": [], "problem": ""}
+        entry = {"name": name, "text": redact(text), "hash": fingerprint(text), "changes": [], "problem": ""}
         try:
             _, edits = plan_change(text, name == DOCKERFILE, old, new)
-            entry["changes"] = [dict(edit, before=mask_secrets(edit["before"]), after=mask_secrets(edit["after"]))
+            entry["changes"] = [dict(edit, before=redact(edit["before"]), after=redact(edit["after"]))
                                 for edit in edits]
         except SourceError as error:
             entry["problem"] = str(error)

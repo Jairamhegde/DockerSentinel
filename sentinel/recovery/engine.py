@@ -15,7 +15,7 @@ does it with an Ansible playbook (see automation.py):
       health check failing, nothing changed)
     start command cannot run (typo, wrong       fix_command: test a copy
       file name)                                  first (see repairs.py)
-    needs a human (missing env var, bad port,   give_up -> Telegram alert
+    needs a human (missing env var, bad port,   give_up -> alert the owner
       wrong command, missing file, crash loop,
       tried MAX_ATTEMPTS times already)
 

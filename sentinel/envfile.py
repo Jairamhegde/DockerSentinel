@@ -5,7 +5,7 @@ A .env file holds settings, one per line:
 
     # a comment
     WEBHOOK_URL=https://example.com/hook
-    export SENTINEL_TELEGRAM_TOKEN="123456:ABC..."
+    export SENTINEL_STABLE_SECONDS="60"
 
 The settings are copied into the environment of the running program, so the
 rest of Sentinel reads them with os.environ like any other setting.

@@ -58,17 +58,15 @@ function Prune({ onDone }) {
 function Truncate({ onDone }) {
   const [tickets, setTickets] = useState(false)
   const [snapshots, setSnapshots] = useState(false)
-  const [accounts, setAccounts] = useState(false)
   const [word, setWord] = useState('')
   const action = useAction()
 
   const run = () =>
     action.run(async () => {
-      const result = await post('/api/db/truncate', { tickets, snapshots, accounts, confirm: word })
+      const result = await post('/api/db/truncate', { tickets, snapshots, confirm: word })
       setWord('')
       setTickets(false)
       setSnapshots(false)
-      setAccounts(false)
       onDone()
       const total = Object.values(result.removed).reduce((sum, count) => sum + count, 0)
       return 'Deleted ' + total + ' row(s). A backup was saved first: ' + result.backup
@@ -79,12 +77,11 @@ function Truncate({ onDone }) {
       <Notice kind="error">This cannot be undone. A backup is saved first, so you can restore it by hand.</Notice>
       <label className="check"><input type="checkbox" checked={tickets} onChange={(event) => setTickets(event.target.checked)} /><span>Reports, recovery history and the event log</span></label>
       <label className="check"><input type="checkbox" checked={snapshots} onChange={(event) => setSnapshots(event.target.checked)} /><span>Run history (including the last good versions used for rollback)</span></label>
-      <label className="check"><input type="checkbox" checked={accounts} onChange={(event) => setAccounts(event.target.checked)} /><span>Telegram users, web sign-ups and bot state</span></label>
       <div className="row" style={{ marginTop: 10, alignItems: 'flex-end' }}>
         <Field label="Type DELETE to confirm">
           <input className="input" type="text" value={word} onChange={(event) => setWord(event.target.value)} style={{ width: 180 }} autoComplete="off" />
         </Field>
-        <ActionButton working={action.working} kind="danger" onClick={run} disabled={!(tickets || snapshots || accounts) || word !== 'DELETE'}>
+        <ActionButton working={action.working} kind="danger" onClick={run} disabled={!(tickets || snapshots) || word !== 'DELETE'}>
           Delete permanently
         </ActionButton>
       </div>

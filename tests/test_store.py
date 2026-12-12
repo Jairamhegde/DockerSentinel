@@ -1,3 +1,5 @@
+
+import isolate  # noqa: F401  (must come first: temporary database)
 import os
 import sqlite3
 import tempfile
@@ -37,7 +39,8 @@ class MigrationTests(StoreTestCase):
         self.assertEqual(connection.execute("PRAGMA journal_mode").fetchone()[0], "wal")
         tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         connection.close()
-        self.assertTrue({"diagnoses", "snapshots", "subscribers", "users", "settings"} <= tables)
+        self.assertTrue({"diagnoses", "snapshots", "outbox", "corrections"} <= tables)
+        self.assertTrue(tables.isdisjoint({"subscribers", "users", "settings"}))
 
     def test_old_database_keeps_its_data_and_gets_a_safety_copy(self):
         # a database made before versioning existed: tables, data, user_version 0
@@ -141,16 +144,11 @@ class PersistenceTests(StoreTestCase):
         self.assertEqual(len(store.load_history(10)), 1)
 
     def test_truncate_clears_only_what_is_asked_and_restarts_numbering(self):
-        from sentinel.accounts import users
         store.save_diagnosis("crashed", evidence("web"), [])
         store.save_snapshot("app", "c1", {})
-        connection = users.connect()
-        connection.execute("INSERT INTO settings (key, value) VALUES ('k', 'v')")
-        connection.commit()
-        connection.close()
 
         removed = store.truncate(tickets=True, snapshots=False)
-        self.assertEqual(removed, {"diagnoses": 1, "actions": 0, "events": 0, "corrections": 0})
+        self.assertEqual(removed, {"diagnoses": 1, "actions": 0, "events": 0, "corrections": 0, "outbox": 0})
         self.assertEqual(store.load_history(10), [])
         self.assertIsNotNone(store.get_snapshot("c1"))
 
@@ -159,14 +157,6 @@ class PersistenceTests(StoreTestCase):
 
         store.truncate(tickets=True, snapshots=True)
         self.assertIsNone(store.get_snapshot("c1"))
-        connection = store.connect()
-        self.assertEqual(connection.execute("SELECT COUNT(*) FROM settings").fetchone()[0], 1)
-        connection.close()
-
-        store.truncate(tickets=False, snapshots=False, accounts=True)
-        connection = store.connect()
-        self.assertEqual(connection.execute("SELECT COUNT(*) FROM settings").fetchone()[0], 0)
-        connection.close()
 
     def test_path_warning_for_temporary_folder(self):
         with mock.patch.dict(os.environ, {"SENTINEL_DB": "/tmp/x/s.db"}):
@@ -179,7 +169,7 @@ class TruncateCommandTests(StoreTestCase):
     def run_truncate(self, **flags):
         import argparse
         from sentinel import cli
-        values = dict(tickets=False, snapshots=False, all=False, everything=False, yes=False, no_backup=False)
+        values = dict(tickets=False, snapshots=False, all=False, yes=False, no_backup=False)
         values.update(flags)
         cli.run_truncate(argparse.Namespace(**values))
 

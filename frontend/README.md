@@ -20,7 +20,7 @@ src/token.js        reads the access token from the address
 src/hooks.js        usePolling (auto refresh) and useAction (button + message)
 src/components.jsx  shared building blocks (Card, Lamp, Notice, CopyLine ...)
 src/format.js       pure logic: how a container looks, change-table parsing, alert kinds (tested)
-src/pages/          Containers (+ containers/ parts), Reports, Check, Settings (+ SettingsDatabase), Events
+src/pages/          Containers (+ containers/ parts), Reports, Fixes, Check, Settings (+ SettingsDatabase), Events
 src/theme.css       all styling; the colours and fonts are variables at the top
 src/main.jsx        loads the bundled fonts (@fontsource) and the theme
 ```

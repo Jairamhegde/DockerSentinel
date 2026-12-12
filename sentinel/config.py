@@ -1,8 +1,8 @@
 """
 Settings that can be changed from the interface.
 
-Until now every setting was an environment variable (SENTINEL_TELEGRAM_TOKEN,
-WEBHOOK_URL, ...). This module lets the user change them in the interface and
+Until now every setting was an environment variable (WEBHOOK_URL,
+SENTINEL_STABLE_SECONDS, ...). This module lets the user change them in the interface and
 keeps them in one file, "config.json", next to the database.
 
 How the pieces fit together:
@@ -19,10 +19,6 @@ How the pieces fit together:
     shows such a setting as "set by the environment".
   - Secrets (the webhook address) are never sent back to the interface: it only
     learns whether they are set.
-  - The SENDING side (the mail server and its password, the Telegram bot token)
-    belongs to whoever runs DockerSentinel. Those fields have "gui": False: the
-    interface does not list them and refuses to change them. They are set once in
-    the environment or in a ".env" file (see ".env.example"), which git ignores.
 
 Secrets are stored here and NOT in the SQLite database, which is copied and
 backed up more often.
@@ -33,7 +29,7 @@ import os
 import shutil
 from datetime import timedelta
 
-from sentinel.accounts import users
+from sentinel.notifications import alerts
 from sentinel.storage import store
 
 
@@ -43,22 +39,12 @@ class ConfigError(ValueError):
 
 # One entry per setting. "default" is what Sentinel uses when nothing is set.
 FIELDS = [
-    {"key": "telegram_token", "env": "SENTINEL_TELEGRAM_TOKEN", "type": "text", "secret": True, "gui": False,
-     "label": "Telegram bot token", "group": "alerts",
-     "help": "Create a bot with @BotFather in Telegram and paste its token here."},
     {"key": "webhook_url", "env": "WEBHOOK_URL", "type": "url", "secret": True,
      "label": "Webhook address", "group": "alerts",
      "help": "Every alert is also sent to this http(s) address (Slack, Discord, your own service...)."},
-    {"key": "smtp_host", "env": "SENTINEL_SMTP_HOST", "type": "text", "secret": False, "gui": False,
-     "label": "Email server", "group": "email", "help": "SMTP host name. Leave empty to turn email off."},
-    {"key": "smtp_port", "env": "SENTINEL_SMTP_PORT", "type": "int", "secret": False, "gui": False, "default": 587,
-     "min": 1, "max": 65535, "label": "Email server port", "group": "email", "help": ""},
-    {"key": "smtp_user", "env": "SENTINEL_SMTP_USER", "type": "text", "secret": False, "gui": False,
-     "label": "Email user name", "group": "email", "help": ""},
-    {"key": "smtp_password", "env": "SENTINEL_SMTP_PASSWORD", "type": "text", "secret": True, "gui": False,
-     "label": "Email password", "group": "email", "help": ""},
-    {"key": "smtp_from", "env": "SENTINEL_SMTP_FROM", "type": "text", "secret": False, "gui": False,
-     "label": "Email sender address", "group": "email", "help": "Defaults to the user name."},
+    {"key": "desktop_notifications", "env": "SENTINEL_DESKTOP", "type": "int", "secret": False, "default": 1,
+     "min": 0, "max": 1, "label": "Desktop notifications", "group": "alerts",
+     "help": "A pop-up on this computer (Linux). 1 is on, 0 is off."},
     {"key": "alert_kinds", "env": "SENTINEL_ALERT_KINDS", "type": "kinds", "secret": False,
      "label": "Alerts to send", "group": "alerts",
      "help": "Which kinds of alert are sent at all, on every channel. Empty means all of them."},
@@ -151,7 +137,7 @@ def validate(field, value):
 def validate_kinds(field, value):
     """
     The alert kinds that stay switched on: a comma separated list of the kinds in
-    users.ALERT_TYPES, or "none". Returns it in a fixed order. Returns "" (meaning
+    alerts.ALERT_TYPES, or "none". Returns it in a fixed order. Returns "" (meaning
     "all of them", the default) when every kind is on, so the default is never stored.
     """
     if not isinstance(value, str):
@@ -162,11 +148,11 @@ def validate_kinds(field, value):
         return "none"
 
     for part in wanted:
-        if part not in users.ALERT_TYPES:
+        if part not in alerts.ALERT_TYPES:
             raise ConfigError("Unknown alert kind: " + part[:40])
 
-    ordered = [kind for kind in users.ALERT_TYPES if kind in wanted]
-    if len(ordered) == len(users.ALERT_TYPES):
+    ordered = [kind for kind in alerts.ALERT_TYPES if kind in wanted]
+    if len(ordered) == len(alerts.ALERT_TYPES):
         return ""
     return ",".join(ordered) if ordered else "none"
 
@@ -273,15 +259,13 @@ def env_is_external(field):
 def public_view():
     """
     The settings as the interface may see them: one dictionary per setting that
-    the interface is allowed to change (see "gui" in FIELDS).
+    the interface can change.
     Secret values are NEVER included, only "has_value". "external" is True
     when the environment overrides the saved value.
     """
     saved = load()
     view = []
     for field in FIELDS:
-        if field.get("gui") is False:
-            continue        # sender-side settings are never shown in the interface
         key = field["key"]
         external = env_is_external(field)
         has_value = key in saved or external

@@ -14,7 +14,7 @@ Tables:
   snapshots  one row per container run: its flattened settings and whether
              that run was "candidate" (just started), "good" or "bad".
              Used to answer "what changed since it last worked?".
-  subscribers, users, settings   who gets alerts (see accounts/)
+  outbox                         alerts waiting for the webhook
 
 The schema is versioned (MIGRATIONS below), old data can be pruned (prune) and the
 file can be copied while running (backup, check). Nothing is deleted unless
@@ -169,6 +169,29 @@ MIGRATIONS = [
         )
         """,
     ],
+    # 5: alerts waiting to be delivered to the webhook (see notifications/outbox.py).
+    [
+        """
+        CREATE TABLE IF NOT EXISTS outbox (
+            id         INTEGER PRIMARY KEY AUTOINCREMENT,
+            event_id   TEXT NOT NULL UNIQUE,
+            created_at TEXT NOT NULL,
+            payload    TEXT NOT NULL,
+            status     TEXT NOT NULL DEFAULT 'pending',
+            attempts   INTEGER NOT NULL DEFAULT 0,
+            next_try   TEXT NOT NULL,
+            error      TEXT NOT NULL DEFAULT ''
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_outbox_due ON outbox (status, next_try)",
+    ],
+    # 6: Telegram and e-mail alerts were removed. Their people (phone numbers,
+    #    addresses) and state are deleted.
+    [
+        "DROP TABLE IF EXISTS subscribers",
+        "DROP TABLE IF EXISTS users",
+        "DROP TABLE IF EXISTS settings",
+    ],
 ]
 
 
@@ -184,7 +207,7 @@ def connect():
     Open the database, creating the folder the first time and bringing the
     schema up to date.
 
-    Settings that make it safe for several threads (watcher, web page, bot,
+    Settings that make it safe for several threads (watcher, interface,
     recovery workers) to use it at the same time:
       - WAL journal: readers do not block the writer, and the reverse
       - busy timeout: wait up to 10 s for a lock instead of failing at once
@@ -339,11 +362,10 @@ def prune(days=None, now=None):
     return {"diagnoses": diagnoses, "snapshots": snapshots}
 
 
-def truncate(tickets=True, snapshots=True, accounts=False):
+def truncate(tickets=True, snapshots=True):
     """
     Delete data on purpose (the only way to clear the database besides prune).
     Ticket / snapshot numbering starts again from 1 for the cleared tables.
-    accounts=True also clears users, subscribers and settings.
     Clearing tickets also clears the recovery actions and the activity log.
 
     Returns the number of rows removed per table.
@@ -351,11 +373,9 @@ def truncate(tickets=True, snapshots=True, accounts=False):
     tables = []
     if tickets:
         # The recovery history and the activity log belong to the tickets.
-        tables += ["diagnoses", "actions", "events", "corrections"]
+        tables += ["diagnoses", "actions", "events", "corrections", "outbox"]
     if snapshots:
         tables.append("snapshots")
-    if accounts:
-        tables += ["subscribers", "users", "settings"]
 
     connection = connect()
     removed = {}
@@ -407,7 +427,7 @@ def backup(destination=None):
         target.close()
         source.close()
 
-    os.chmod(destination, 0o600)    # the copy holds sign-up tokens too
+    os.chmod(destination, 0o600)    # the copy holds private data too
     return destination
 
 
@@ -433,7 +453,7 @@ def check():
     connection = connect()
 
     rows = {}
-    for table in ("diagnoses", "snapshots", "actions", "events", "subscribers", "users"):
+    for table in ("diagnoses", "snapshots", "actions", "events", "corrections", "outbox"):
         rows[table] = connection.execute("SELECT COUNT(*) FROM " + table).fetchone()[0]
 
     path = get_db_path()
@@ -636,6 +656,84 @@ def load_corrections(correction_id=None):
         item["applied"] = bool(item["applied"])
         result.append(item)
     return result
+
+
+# Delivered and failed messages kept for reference; older ones are removed.
+OUTBOX_HISTORY = 500
+
+
+def outbox_add(event_id, payload):
+    now = datetime.now().isoformat(timespec="seconds")
+    connection = connect()
+    connection.execute("INSERT INTO outbox (event_id, created_at, payload, next_try) VALUES (?, ?, ?, ?)",
+                       (event_id, now, json.dumps(payload), now))
+    connection.execute("DELETE FROM outbox WHERE status != 'pending' AND id NOT IN "
+                       "(SELECT id FROM outbox ORDER BY id DESC LIMIT ?)", (OUTBOX_HISTORY,))
+    connection.commit()
+    connection.close()
+
+
+def outbox_claim(now, seconds):
+    """
+    The oldest pending message that is due, reserved for `seconds` so no other
+    thread or program sends it at the same time. None when nothing is due.
+    """
+    connection = connect()
+    row = connection.execute("SELECT * FROM outbox WHERE status = 'pending' AND next_try <= ? ORDER BY id LIMIT 1",
+                             (now.isoformat(timespec="seconds"),)).fetchone()
+    claimed = 0
+    if row is not None:
+        until = (now + timedelta(seconds=seconds)).isoformat(timespec="seconds")
+        claimed = connection.execute("UPDATE outbox SET next_try = ? WHERE id = ? AND next_try = ?",
+                                     (until, row["id"], row["next_try"])).rowcount
+        connection.commit()
+    connection.close()
+
+    if claimed != 1:
+        return None
+    item = dict(row)
+    item["payload"] = json.loads(item["payload"])
+    return item
+
+
+def outbox_retry(row_id, next_try, error):
+    connection = connect()
+    connection.execute("UPDATE outbox SET attempts = attempts + 1, next_try = ?, error = ? WHERE id = ?",
+                       (next_try.isoformat(timespec="seconds"), error[:300], row_id))
+    connection.commit()
+    connection.close()
+
+
+def outbox_finish(row_id, status, error=""):
+    connection = connect()
+    connection.execute("UPDATE outbox SET status = ?, attempts = attempts + 1, error = ? WHERE id = ?",
+                       (status, error[:300], row_id))
+    connection.commit()
+    connection.close()
+
+
+def outbox_retry_failed():
+    """Queue every failed message again. Returns how many."""
+    now = datetime.now().isoformat(timespec="seconds")
+    connection = connect()
+    count = connection.execute("UPDATE outbox SET status = 'pending', attempts = 0, error = '', next_try = ?, "
+                               "created_at = ? WHERE status = 'failed'", (now, now)).rowcount
+    connection.commit()
+    connection.close()
+    return count
+
+
+def outbox_summary():
+    """{"pending": n, "sent": n, "failed": n, "last_error": text}"""
+    connection = connect()
+    summary = {"pending": 0, "sent": 0, "failed": 0}
+    for row in connection.execute("SELECT status, COUNT(*) AS n FROM outbox GROUP BY status"):
+        summary[row["status"]] = row["n"]
+    last = connection.execute("SELECT error FROM outbox WHERE error != '' AND status != 'sent' "
+                              "ORDER BY id DESC LIMIT 1").fetchone()
+    connection.close()
+    summary["last_error"] = last["error"] if last else ""
+    return summary
 
 
 def save_event(level, source, message):

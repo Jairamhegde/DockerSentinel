@@ -5,7 +5,7 @@ and **how to clean up**.
 
 - **Terminal 1** runs Sentinel (`watch`). Leave it open.
 - **Terminal 2** runs the demo commands.
-- Your phone (Telegram) shows the alerts, if you are subscribed.
+- Desktop pop-ups show the alerts.
 
 > Rule 1: Sentinel recognises an app by its **container name**. Reuse the same name inside a demo.
 > Rule 2: Sentinel can roll back only to a version that ran well for **30 s** while `watch` was running.
@@ -17,35 +17,22 @@ and **how to clean up**.
 Terminal 2:
 ```bash
 cd /path/to/DockerSentinel
-source ~/.sentinel.env
-python3 -m sentinel notify-test                  # bot link shown = token works
+python3 -m sentinel notify-test                  # a pop-up appears; also tests the webhook if WEBHOOK_URL is set
 docker pull alpine                               # so no download happens during the demo
-git checkout demo-app/Dockerfile                 # demo app in its working state
+# write the demo app's working Dockerfile (used again after demos 3 and 4)
+printf 'FROM alpine\nWORKDIR /app\nCOPY config.txt .\nCOPY app.sh .\nCMD ["sh", "app.sh"]\n' > demo-app/Dockerfile
 docker rm -f t-restart t-memory t-rollback t-config t-human t-failagain t-leak t-later t-often 2>/dev/null
 python3 -m unittest discover -s tests -q         # should end with: OK
 ```
-
-### Subscribe to alerts (sign-up page)
-Terminal 2:
-```bash
-python3 -m sentinel web
-```
-1. Open **http://localhost:8080**, enter your name and email, tick **Telegram**, then press **Subscribe**.
-2. Press **Open Telegram bot**, then **Start**. The bot replies "✅ Done …".
-   (No Telegram app on the laptop? Send the bot the `/start sub_…` text from your phone instead.)
-3. Leave this running in its own terminal, or press Ctrl+C. The subscription is saved either way.
-
----
 
 ## PART 1: normal settings (demos 1–8)
 
 ### Terminal 1: start Sentinel
 ```bash
 cd /path/to/DockerSentinel
-source ~/.sentinel.env
 python3 -m sentinel watch
 ```
-You should see: `Telegram alerts: ON` and `Auto-recovery: ON`.
+You should see: `Desktop notifications: ON` and `Auto-recovery: ON`.
 
 All the following commands go in **Terminal 2**:
 ```bash
@@ -78,9 +65,9 @@ docker rm -f t-memory
 
 ---
 
-### Demo 3: typo in the Dockerfile → automatic **rollback** (about 1 min)
+### Demo 3: typo in the start command → automatic **command fix** (about 1 min)
 ```bash
-git checkout demo-app/Dockerfile
+printf 'FROM alpine\nWORKDIR /app\nCOPY config.txt .\nCOPY app.sh .\nCMD ["sh", "app.sh"]\n' > demo-app/Dockerfile
 docker build -t demo-app -f demo-app/Dockerfile demo-app
 docker run -d --name t-rollback demo-app
 sleep 35                                          # saved as the "good" version
@@ -94,11 +81,13 @@ docker build -t demo-app -f demo-app/Dockerfile demo-app
 docker rm -f t-rollback
 docker run -d --name t-rollback demo-app          # Docker prints an error: expected
 ```
-**Expect:** a ticket saying the command does not exist and the start command changed → `rollback.yml` → ✅ **recovered**.
+**Expect:** a ticket saying `shh` does not exist → Sentinel tests the last good command on a copy → re-creates the container with `sh app.sh`, keeping the new image → ✅ **recovered**.
+
+To show the source fix, open `sentinel gui` → **Source fixes** → `t-rollback`, enter the full path of `demo-app`, and press **Apply and rebuild**.
 ```bash
-docker logs t-rollback | tail -2                  # "App is running" (old version)
+docker logs t-rollback | tail -2                  # "App is running"
 docker rm -f t-rollback
-git checkout demo-app/Dockerfile
+printf 'FROM alpine\nWORKDIR /app\nCOPY config.txt .\nCOPY app.sh .\nCMD ["sh", "app.sh"]\n' > demo-app/Dockerfile
 ```
 
 ---
@@ -117,7 +106,7 @@ docker run -d --name t-config demo-app
 ```bash
 docker logs t-config | tail -2                    # "App is running"
 docker rm -f t-config
-git checkout demo-app/Dockerfile
+printf 'FROM alpine\nWORKDIR /app\nCOPY config.txt .\nCOPY app.sh .\nCMD ["sh", "app.sh"]\n' > demo-app/Dockerfile
 ```
 
 ---
@@ -212,7 +201,7 @@ docker rm -f t-window
 ## Finish
 ```bash
 python3 -m sentinel history -n 10                 # the saved tickets
-git checkout demo-app/Dockerfile
+printf 'FROM alpine\nWORKDIR /app\nCOPY config.txt .\nCOPY app.sh .\nCMD ["sh", "app.sh"]\n' > demo-app/Dockerfile
 docker rm -f t-restart t-memory t-rollback t-config t-human t-failagain t-leak t-later t-window 2>/dev/null
 ```
 Press Ctrl+C in Terminal 1 to stop Sentinel.
@@ -224,7 +213,7 @@ Press Ctrl+C in Terminal 1 to stop Sentinel.
 | Problem | Fix |
 |---|---|
 | Nothing happens in Terminal 1 | `watch` must be started **before** `docker run`. Restart it, then rerun the demo. |
-| No alert on the phone | Run `source ~/.sentinel.env` before `watch`, and send `/status` to the bot. |
+| No pop-up | Run `python3 -m sentinel notify-test` and check that `notify-send` is installed. |
 | Demo 3 or 4 restarts instead of rolling back | You did not wait 25 s on the good version, or you used a different container name. |
 | `docker build` still uses the old command | Check that `tail -1 demo-app/Dockerfile` shows the change, then rebuild with `-f demo-app/Dockerfile demo-app`. |
 | Live demo fails completely | Backup: `python3 -m sentinel demo` (a 10-second self-running demo). |
@@ -232,7 +221,7 @@ Press Ctrl+C in Terminal 1 to stop Sentinel.
 ### What each demo proves
 | Demo | Shows |
 |---|---|
-| 1, 2, 3, 4 | Automatic recovery: restart, more memory, rollback (Ansible) |
+| 1, 2, 3, 4 | Automatic recovery: restart, more memory, command fix, rollback (Ansible) |
 | 3, 4 | Ensemble diagnosis: *how* it failed and *what changed* |
 | 5, 6 | Knows when **not** to repair, and escalates to a human |
 | 7 | Memory leak warning before the crash |

@@ -1,3 +1,5 @@
+
+import isolate  # noqa: F401  (must come first: temporary database)
 import http.client
 import json
 import os
@@ -244,17 +246,6 @@ class SettingsTests(ApiTestCase):
         self.assertEqual(by_key["stable_seconds"]["value"], 40)
         self.assertEqual(config.load()["webhook_url"], "https://hooks.example/SECRET")
 
-    def test_the_sending_side_cannot_be_read_or_changed_from_the_interface(self):
-        _, _, view = self.request("GET", "/api/settings")
-        keys = {item["key"] for item in view["settings"]}
-        self.assertTrue(keys.isdisjoint({"telegram_token", "smtp_host", "smtp_port", "smtp_user", "smtp_password", "smtp_from"}))
-        for key, value in (("telegram_token", "123:ABC"), ("smtp_host", "mail.example.com"), ("smtp_port", 25),
-                           ("smtp_user", "me"), ("smtp_password", "pw"), ("smtp_from", "a@b.com")):
-            status, _, payload = self.request("PUT", "/api/settings", {key: value})
-            self.assertEqual(status, 400, key)
-            self.assertIn(".env", payload["error"])
-        self.assertEqual(config.load(), {})            # nothing was saved
-
     def test_a_wrong_value_is_rejected_and_nothing_is_saved(self):
         status, _, payload = self.request("PUT", "/api/settings", {"webhook_url": "https://ok.example/h", "crash_threshold": "lots"})
         self.assertEqual(status, 400)
@@ -292,79 +283,6 @@ class DatabaseTests(ApiTestCase):
         self.assertEqual(status, 200)
         self.assertEqual(store.load_events(), [])
         self.assertTrue(os.path.exists(payload["backup"]))     # a backup was taken first
-
-    def test_truncate_keeps_people_unless_asked(self):
-        from sentinel.accounts import users
-        users.add_user("+919876543210", "Ravi")
-        self.request("POST", "/api/db/truncate", {"tickets": True, "snapshots": True, "confirm": "DELETE"})
-        self.assertEqual(len(users.list_users()), 1)
-        self.request("POST", "/api/db/truncate", {"accounts": True, "confirm": "DELETE", "backup": False})
-        self.assertEqual(len(users.list_users()), 0)
-
-
-class PeopleTests(ApiTestCase):
-    def test_add_list_and_remove_a_user(self):
-        status, _, created = self.request("POST", "/api/users", {"phone": "+91 98765 43210", "name": "Ravi", "admin": True})
-        self.assertEqual(status, 201)
-        _, _, listing = self.request("GET", "/api/users")
-        user = listing["users"][0]
-        self.assertEqual(user["phone"], "+919876543210")
-        self.assertNotEqual(user["phone_masked"], user["phone"])
-        self.assertEqual(user["role"], "admin")
-
-        self.assertEqual(self.request("DELETE", "/api/users/%2B919876543210")[0], 200)
-        self.assertEqual(self.request("DELETE", "/api/users/%2B919876543210")[0], 404)
-
-    def test_bad_input_is_a_400(self):
-        self.assertEqual(self.request("POST", "/api/users", {"phone": "abc", "name": "x"})[0], 400)
-        self.assertEqual(self.request("POST", "/api/users", {"phone": "+919876543210", "name": " "})[0], 400)
-        self.assertEqual(self.request("POST", "/api/users", {"name": "x"})[0], 400)
-        self.assertEqual(self.request("DELETE", "/api/users/zzz")[0], 400)
-
-    def test_subscribers_hide_their_link_codes(self):
-        from sentinel.accounts import subscribers
-        subscribers.sign_up("Ravi", "ravi@example.com", True)
-        _, _, payload = self.request("GET", "/api/subscribers")
-        self.assertEqual(payload["subscribers"][0]["email"], "ravi@example.com")
-        self.assertNotIn("sub_", json.dumps(payload))
-
-    def test_email_recipients_can_be_added_listed_and_removed(self):
-        status, _, created = self.request("POST", "/api/subscribers", {"email": "  Me@Example.COM "})
-        self.assertEqual((status, created["email"]), (201, "me@example.com"))
-        self.assertEqual(self.request("POST", "/api/subscribers", {"email": "me@example.com"})[0], 200)   # again: no duplicate
-        _, _, listing = self.request("GET", "/api/subscribers")
-        self.assertEqual([item["email"] for item in listing["subscribers"] if item["active"]], ["me@example.com"])
-        self.assertEqual(self.request("DELETE", "/api/subscribers/me%40example.com")[0], 200)
-        self.assertEqual(self.request("DELETE", "/api/subscribers/me%40example.com")[0], 404)       # already removed
-        _, _, listing = self.request("GET", "/api/subscribers")
-        self.assertEqual([item for item in listing["subscribers"] if item["active"]], [])
-
-    def test_bad_email_recipients_are_refused(self):
-        for body in ({}, {"email": ""}, {"email": "nope"}, {"email": "a@b"}, {"email": 5}, {"email": "x" * 200 + "@b.com"}):
-            self.assertEqual(self.request("POST", "/api/subscribers", body)[0], 400, body)
-        self.assertEqual(self.request("DELETE", "/api/subscribers/ghost%40example.com")[0], 404)
-
-    def test_the_users_answer_names_the_bot_and_caches_it(self):
-        _, _, off = self.request("GET", "/api/users")
-        self.assertEqual((off["configured"], off["bot"]), (False, ""))
-        with mock.patch.dict(os.environ, {"SENTINEL_TELEGRAM_TOKEN": "123:ABC"}), \
-                mock.patch("sentinel.interface.api.bot.bot_username", return_value="sentinel_bot") as ask:
-            _, _, on = self.request("GET", "/api/users")
-            self.request("GET", "/api/users")
-            self.request("GET", "/api/users")
-        self.assertEqual((on["configured"], on["bot"]), (True, "sentinel_bot"))
-        self.assertEqual(ask.call_count, 1)                # Telegram is asked once, not on every refresh
-
-    def test_a_telegram_failure_does_not_break_the_users_answer(self):
-        with mock.patch.dict(os.environ, {"SENTINEL_TELEGRAM_TOKEN": "123:ABC"}), \
-                mock.patch("sentinel.interface.api.bot.bot_username", side_effect=OSError("offline")):
-            status, _, payload = self.request("GET", "/api/users")
-        self.assertEqual((status, payload["bot"]), (200, ""))
-
-    def test_notify_test_without_a_token_explains_what_to_do(self):
-        _, _, payload = self.request("POST", "/api/notify/test", {})
-        self.assertFalse(payload["configured"])
-        self.assertIn("token", payload["message"])
 
 
 class InternalErrorTests(ApiTestCase):
@@ -627,26 +545,5 @@ class NotifyChannelTests(ApiTestCase):
         self.assertFalse(payload["ok"])
         self.assertNotIn("SECRET", json.dumps(payload))
 
-    def test_email_test_checks_the_address_and_the_mail_server(self):
-        self.assertEqual(self.request("POST", "/api/notify/test", {"channel": "email"})[0], 400)
-        self.assertEqual(self.request("POST", "/api/notify/test", {"channel": "email", "to": "nope"})[0], 400)
-        _, _, payload = self.request("POST", "/api/notify/test", {"channel": "email", "to": "a@b.com"})
-        self.assertFalse(payload["ok"])
-        self.assertIn("No mail server", payload["message"])
-        with mock.patch.dict(os.environ, {"SENTINEL_SMTP_HOST": "mail.example"}), \
-                mock.patch("sentinel.interface.api.mailer.send_email") as send:
-            _, _, payload = self.request("POST", "/api/notify/test", {"channel": "email", "to": "a@b.com"})
-        self.assertTrue(payload["ok"])
-        send.assert_called_once()
-        with mock.patch.dict(os.environ, {"SENTINEL_SMTP_HOST": "mail.example"}), \
-                mock.patch("sentinel.interface.api.mailer.send_email", side_effect=OSError("refused")):
-            _, _, payload = self.request("POST", "/api/notify/test", {"channel": "email", "to": "a@b.com"})
-        self.assertFalse(payload["ok"])
-
     def test_unknown_channel_is_a_400(self):
         self.assertEqual(self.request("POST", "/api/notify/test", {"channel": "sms"})[0], 400)
-
-    def test_telegram_stays_the_default_channel(self):
-        _, _, payload = self.request("POST", "/api/notify/test", {})
-        self.assertEqual(payload["channel"], "telegram")
-        self.assertFalse(payload["ok"])

@@ -209,13 +209,6 @@ export function settingFromKinds(enabled) {
   return keys.length === 0 ? 'none' : keys.join(',')
 }
 
-/** How a Telegram recipient is doing: { tone, label }. A new number must still open the bot and press Start. */
-export function personStatus(status) {
-  if (status === 'active') return { tone: 'run', label: 'Receiving alerts' }
-  if (status === 'invited') return { tone: 'fix', label: 'Waiting: open the bot and press Start' }
-  return { tone: 'idle', label: 'Stopped' }
-}
-
 // -- pre-deploy check -----------------------------------------------------------------
 
 /** The terminal command that does the same as the Pre-deploy check form. */

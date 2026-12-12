@@ -1,11 +1,9 @@
-// Settings: where alerts go. A person only says WHERE they want alerts (an email address, a phone number
-// for Telegram, a webhook address). The sending side (the mail account, the Telegram bot) is set up once by
-// whoever runs DockerSentinel, in the .env file, and never appears here.
+// Settings: where alerts go (desktop pop-ups and a webhook address), which kinds are sent, and the database tools.
 
 import { useState } from 'react'
-import { del, get, post, put } from '../api.js'
-import { ActionButton, Card, Empty, Field, Lamp, Loading, LoadError, Notice } from '../components.jsx'
-import { ALERT_KINDS, kindsFromSetting, personStatus, settingFromKinds } from '../format.js'
+import { get, post, put } from '../api.js'
+import { ActionButton, Card, Field, Lamp, Loading, LoadError, Notice } from '../components.jsx'
+import { ALERT_KINDS, kindsFromSetting, settingFromKinds } from '../format.js'
 import { useAction, usePolling } from '../hooks.js'
 import SettingsDatabase from './SettingsDatabase.jsx'
 
@@ -57,146 +55,56 @@ function useTester() {
   return { working: action.working, results, send }
 }
 
-/** Email: the addresses that receive alerts. */
-function EmailTarget({ senderReady, tester }) {
-  const people = usePolling(() => get('/api/subscribers'), 10000)
-  const [address, setAddress] = useState('')
-  const add = useAction()
-  const remove = useAction()
+/** Desktop: a pop-up on this computer. On unless it was switched off. */
+function DesktopTarget({ item, available, reload, tester }) {
+  const save = useAction()
+  const on = !item || String(item.value) !== '0'
 
-  const list = (people.data ? people.data.subscribers : []).filter((item) => item.active)
-
-  const submit = (event) => {
-    event.preventDefault()
-    add.run(async () => {
-      await post('/api/subscribers', { email: address })
-      setAddress('')
-      people.reload()
-      return 'Added. Alerts will be sent to this address.'
-    })
-  }
-  const drop = (email) =>
-    remove.run(async () => {
-      await del('/api/subscribers/' + encodeURIComponent(email))
-      people.reload()
-      return 'Removed ' + email + '.'
+  const flip = () =>
+    save.run(async () => {
+      await put('/api/settings', { desktop_notifications: on ? 0 : 1 })
+      reload()
+      return on ? 'Desktop notifications are off.' : 'Desktop notifications are on.'
     })
 
   return (
-    <Target name="Email" description="Each alert in your inbox." on={list.length > 0}>
-      {!senderReady ? (
-        <Notice kind="info">
-          Email cannot be sent yet: the mailbox that sends alerts is not set up on this computer. Whoever runs
-          DockerSentinel sets it once in the <code>.env</code> file (see <code>.env.example</code>). You can still add
-          your address now.
-        </Notice>
+    <Target name="Desktop" description="A pop-up on this computer." on={on && available}>
+      {!available ? <Notice kind="info">Pop-ups need Linux with <code>notify-send</code> (the libnotify package).</Notice> : null}
+      {item && item.external ? (
+        <Notice kind="info">This is set by the environment variable {item.env}, which takes priority over this page.</Notice>
       ) : null}
-      <form onSubmit={submit} className="row" style={{ alignItems: 'flex-end' }}>
-        <div style={{ flex: '1 1 260px' }}>
-          <Field label="Your email address">
-            <input className="input" type="email" value={address} placeholder="you@example.com" onChange={(event) => setAddress(event.target.value)} required />
-          </Field>
-        </div>
-        <ActionButton kind="primary" working={add.working} onClick={submit} disabled={address.trim() === ''}>Add</ActionButton>
-      </form>
-      <Notice kind="error">{add.error}</Notice>
-      <Notice kind="ok">{add.message}</Notice>
-      <LoadError error={people.error} />
-      <Notice kind="error">{remove.error}</Notice>
-      {list.map((item) => (
-        <div key={item.email}>
-          <div className="row" style={{ justifyContent: 'space-between', padding: '10px 0', borderTop: '1px solid var(--line-soft)', marginTop: 10 }}>
-            <span style={{ fontWeight: 600, wordBreak: 'break-all' }}>{item.email}</span>
-            <span className="row">
-              <ActionButton small working={tester.working} disabled={!senderReady} onClick={() => tester.send('email:' + item.email, 'email', { to: item.email })}>Send test</ActionButton>
-              <ActionButton small working={remove.working} onClick={() => drop(item.email)}>Remove</ActionButton>
-            </span>
-          </div>
-          <TestResult result={tester.results['email:' + item.email]} />
-        </div>
-      ))}
-      {people.data && list.length === 0 ? <Empty>No address yet.</Empty> : null}
+      <div className="row">
+        <ActionButton kind={on ? '' : 'primary'} working={save.working} disabled={Boolean(item && item.external)} onClick={flip}>{on ? 'Turn off' : 'Turn on'}</ActionButton>
+        <ActionButton working={tester.working} disabled={!available} onClick={() => tester.send('desktop', 'desktop')}>Send test</ActionButton>
+      </div>
+      <Notice kind="error">{save.error}</Notice>
+      <Notice kind="ok">{save.message}</Notice>
+      <TestResult result={tester.results.desktop} />
     </Target>
   )
 }
 
-/** Telegram: the phone numbers that receive alerts. */
-function TelegramTarget({ tester }) {
-  const people = usePolling(() => get('/api/users'), 6000)
-  const [phone, setPhone] = useState('')
-  const add = useAction()
-  const remove = useAction()
-
-  const list = people.data ? people.data.users : []
-  const ready = Boolean(people.data && people.data.configured)
-  const bot = people.data ? people.data.bot : ''
-
-  const submit = (event) => {
-    event.preventDefault()
-    add.run(async () => {
-      const result = await post('/api/users', { phone, name: 'Alert recipient' })
-      setPhone('')
-      people.reload()
-      return 'Added ' + result.phone_masked + '. Now open the bot in Telegram and press Start.'
-    })
-  }
-  const drop = (user) => {
-    if (!window.confirm('Remove ' + user.phone_masked + '? That number will stop receiving alerts.')) return
-    remove.run(async () => {
-      await del('/api/users/' + encodeURIComponent(user.phone))
-      people.reload()
-      return 'Removed ' + user.phone_masked + '.'
-    })
-  }
+/** Alerts waiting for the webhook, and the ones that could not be delivered. */
+function QueueStatus() {
+  const queue = usePolling(() => get('/api/notify/queue'), 5000)
+  const retry = useAction()
+  const data = queue.data
+  if (!data || data.pending + data.sent + data.failed === 0) return null
 
   return (
-    <Target name="Telegram" description="Alerts as Telegram messages." on={list.some((user) => user.status === 'active')}>
-      {!ready && people.data ? (
-        <Notice kind="info">
-          Telegram cannot send yet: the alert bot is not set up on this computer. Whoever runs DockerSentinel sets it
-          once in the <code>.env</code> file (see <code>.env.example</code>). You can still add your number now.
-        </Notice>
+    <div style={{ marginTop: 10 }}>
+      <p className="small muted">{data.sent} delivered · {data.pending} waiting · {data.failed} failed</p>
+      {data.last_error ? <p className="small muted">Last problem: {data.last_error}</p> : null}
+      {data.failed > 0 ? (
+        <ActionButton small working={retry.working} onClick={() => retry.run(async () => {
+          const result = await post('/api/notify/queue/retry')
+          queue.reload()
+          return 'Queued ' + result.retried + ' again.'
+        })}>Retry failed</ActionButton>
       ) : null}
-      <form onSubmit={submit} className="row" style={{ alignItems: 'flex-end' }}>
-        <div style={{ flex: '1 1 260px' }}>
-          <Field label="Your phone number">
-            <input className="input" type="tel" value={phone} placeholder="+91 98765 43210" onChange={(event) => setPhone(event.target.value)} required />
-          </Field>
-        </div>
-        <ActionButton kind="primary" working={add.working} onClick={submit} disabled={phone.trim() === ''}>Add</ActionButton>
-      </form>
-      <p className="hint" style={{ margin: '6px 0 0' }}>With the country code, for example +91 98765 43210.</p>
-      <Notice kind="error">{add.error}</Notice>
-      <Notice kind="ok">{add.message}</Notice>
-      {ready ? (
-        <p className="small muted" style={{ margin: '10px 0 0' }}>
-          After adding your number: open {bot ? <a href={'https://t.me/' + bot} target="_blank" rel="noopener noreferrer">@{bot}</a> : 'the alert bot'} in
-          Telegram, press <strong>Start</strong> and share your phone number. Numbers that were not added here get nothing.
-        </p>
-      ) : null}
-      <LoadError error={people.error} />
-      <Notice kind="error">{remove.error}</Notice>
-      <Notice kind="ok">{remove.message}</Notice>
-      {list.map((user) => {
-        const state = personStatus(user.status)
-        return (
-          <div key={user.phone} className="row" style={{ justifyContent: 'space-between', padding: '10px 0', borderTop: '1px solid var(--line-soft)', marginTop: 10 }}>
-            <span>
-              <span className="mono" style={{ fontWeight: 600 }}>{user.phone_masked}</span>{' '}
-              <Lamp tone={state.tone}>{state.label}</Lamp>
-            </span>
-            <ActionButton small working={remove.working} onClick={() => drop(user)}>Remove</ActionButton>
-          </div>
-        )
-      })}
-      {people.data && list.length === 0 ? <Empty>No number yet.</Empty> : null}
-      {list.some((user) => user.status === 'active') ? (
-        <div style={{ marginTop: 6 }}>
-          <ActionButton small working={tester.working} onClick={() => tester.send('telegram', 'telegram')}>Send a test message</ActionButton>
-          <TestResult result={tester.results.telegram} />
-        </div>
-      ) : null}
-    </Target>
+      <Notice kind="ok">{retry.message}</Notice>
+      <Notice kind="error">{retry.error}</Notice>
+    </div>
   )
 }
 
@@ -242,6 +150,7 @@ function WebhookTarget({ item, reload, tester }) {
           <TestResult result={tester.results.webhook} />
         </div>
       ) : null}
+      <QueueStatus />
     </Target>
   )
 }
@@ -285,7 +194,6 @@ export default function Settings({ status }) {
   if (!settings.data) return <div className="page"><Loading /></div>
 
   const byKey = Object.fromEntries(settings.data.settings.map((item) => [item.key, item]))
-  const senderReady = Boolean(status && status.system && status.system.email)
 
   return (
     <div className="page page-narrow" style={{ maxWidth: 960 }}>
@@ -293,9 +201,8 @@ export default function Settings({ status }) {
       <p className="page-lead">Choose where DockerSentinel sends alerts when something happens to your containers.</p>
 
       <div style={{ marginTop: 22 }}>
-        <Card title="Send alerts to" sub="Fill in any of these. Each one is optional.">
-          <EmailTarget senderReady={senderReady} tester={tester} />
-          <TelegramTarget tester={tester} />
+        <Card title="Send alerts to" sub="Desktop pop-ups are on by default. The webhook is optional.">
+          <DesktopTarget item={byKey.desktop_notifications} available={Boolean(status && status.system && status.system.desktop)} reload={settings.reload} tester={tester} />
           <WebhookTarget item={byKey.webhook_url} reload={settings.reload} tester={tester} />
         </Card>
       </div>
@@ -309,7 +216,7 @@ export default function Settings({ status }) {
         </div>
         <div style={{ flex: '0 0 260px', fontSize: 14, lineHeight: 1.55, color: 'var(--ink-2)' }}>
           <div className="label" style={{ marginBottom: 6 }}>Delivery</div>
-          Temporary problems (no connection, a busy server) are retried up to 3 times. A refusal such as 404 is not retried, because the address is wrong.
+          Alerts are saved before sending, so none are lost in a restart. Temporary problems (no connection, a busy server) are retried for 24 hours. A refusal such as 404 is marked failed at once.
         </div>
       </section>
 

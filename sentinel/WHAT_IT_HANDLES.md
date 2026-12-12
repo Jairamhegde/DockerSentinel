@@ -3,9 +3,9 @@
 Sentinel watches your Docker containers. When something goes wrong it works out **why**, and then does one of two things:
 
 - **Fixes it itself**, when the fix is safe and known.
-- **Only tells you**, when a person has to decide. It never guesses.
+- **Only tells you**, when a person has to decide. A guess is never applied on its own.
 
-Every failure, either way, becomes a **ticket** (cause, suggested fix, last logs) and an **alert** (Telegram, email, webhook).
+Every failure, either way, becomes a **ticket** (cause, suggested fix, last logs) and an **alert** (desktop pop-up, webhook).
 
 ## What it watches
 
@@ -20,13 +20,14 @@ Every failure, either way, becomes a **ticket** (cause, suggested fix, last logs
 
 ## Fixed automatically
 
-Only these four actions are ever taken, and only on the container that failed.
+Only the actions below are ever taken, and only on the container that failed.
 
 | Situation | What Sentinel does | Limit |
 |---|---|---|
 | It ran out of memory and **has a memory limit** | **Raises the limit** by 1.5x and restarts it | 2 times, then it looks like a leak and you are told |
 | It ran out of memory and has **no limit** (the machine is short) | **Restarts** it | Once |
 | A **new build broke it** (the image or a Dockerfile step changed since the last good run) | **Rolls back** to the last good image | Once |
+| The **start command cannot run** and a different one worked before | Tests the old command on a throwaway copy, then **re-creates the container with it**, keeping the current image | Once |
 | The image **could not be downloaded** for a temporary reason (registry unreachable, rate limit) | **Pulls it again** and starts it | 2 times |
 | A **temporary problem**: a service it needs was not ready ("connection refused"), the health check failed, or nothing changed since it last worked | **Restarts** it | 2 times |
 | It crashed and **Docker's restart policy** (`always`, `unless-stopped`, `on-failure`) already restarts it | **Nothing**, only watches whether that works | - |
@@ -43,7 +44,7 @@ Restarting or rolling back would not help, or Sentinel cannot know the right val
 |---|---|
 | A **setting changed** since it last worked: environment variable, port, volume, network, CPU limit | Only you know the right value |
 | An environment variable is **missing or invalid** | It stays missing after a restart |
-| The **start command is wrong** (command not found, exit code 127, not allowed to run, exit code 126) | The image itself is wrong |
+| The **start command is wrong** and it never worked before, or is not allowed to run (exit code 126) | A spelling or file-name guess is tested on a copy and suggested, never applied |
 | A **file or folder is missing** or not readable (`no such file`, `permission denied`) | A restart cannot create it |
 | A **library is missing** (`ModuleNotFoundError`, `cannot find module`) | Needs a rebuild |
 | The **port is already in use** | Another program owns it |
@@ -62,6 +63,17 @@ After it gives up, further failures of the same container are not repeated for 3
 
 - **Possible memory leak**: memory grows steadily for several minutes and nears its limit (or grows 50% with no limit). Nothing is restarted. You get a heads-up to fix the app before it runs out.
 
+## Start-command repair
+
+| Mistake | How the fix is found |
+|---|---|
+| Misspelled program (`shh`, `slep`) | Compared with a list of common programs (similarity of 0.75 or more) |
+| Wrong file name (`python ap.py`) | Compared with the files in that folder of the container: same extension, similarity 0.7 or more, up to three tried |
+
+A score only decides what to try. A fix counts as working only when a test copy with it stays up (10 s) or finishes cleanly. The test copy of a guess has no network, no ports and no volumes.
+
+**Source fixes.** The interface lists these containers. Point it at your project folder and it shows the wrong line in your Dockerfile or compose file. **Apply and rebuild** changes that one line, builds, tests and replaces the container, after you confirm. A mistake typed in `docker run` is not in any file, and the page says so.
+
 ## Test a new image before it replaces the running one
 
 ```bash
@@ -73,11 +85,11 @@ Sentinel starts the new image as a separate copy and watches it for 30 s. The co
 
 ## Choosing which alerts are sent
 
-In the interface's Settings ("Notify me about") you can switch off kinds of alert: container failed, failed again, recovered, manual fix needed, possible memory leak. A switched-off kind is sent on no channel (Telegram, email or webhook); the problem is still diagnosed, saved and shown in the interface. Recovery does not depend on this setting.
+In the interface's Settings ("Notify me about") you can switch off kinds of alert: container failed, failed again, recovered, manual fix needed, possible memory leak. A switched-off kind is sent on no channel (desktop or webhook); the problem is still diagnosed, saved and shown in the interface. Recovery does not depend on this setting.
 
 ## Safety rules
 
 - **Monitor-only mode** (`sentinel watch --no-recover`, or "Start (monitor only)" in the interface) never changes any container. It reports what it *would* have done.
 - Each repair is **limited to 3 attempts** per incident, and repeated failures within 10 minutes count as the same incident.
-- Sentinel never edits your Dockerfile or source code. It repairs the running container and tells you what to change.
+- Sentinel changes your source only when you press **Apply and rebuild**: one line of a Dockerfile or compose file. It keeps a backup and puts the file back if the build or test fails. It never edits your program code.
 - Secrets are never stored: environment values are saved only as SHA-256 fingerprints.

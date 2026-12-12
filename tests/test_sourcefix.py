@@ -1,4 +1,6 @@
 """
+
+import isolate  # noqa: F401  (must come first: temporary database)
 Tests for changing the user's source files. Docker is faked.
 """
 
@@ -49,7 +51,7 @@ class PlanChangeTests(unittest.TestCase):
             sourcefix.plan_change(text, False, OLD, NEW)
 
     def test_secrets_are_hidden(self):
-        self.assertNotIn("hunter2", sourcefix.mask_secrets("ENV DB_PASSWORD=hunter2\n"))
+        self.assertNotIn("hunter2", sourcefix.redact("ENV DB_PASSWORD=hunter2\n"))
 
 
 class ApplyTests(unittest.TestCase):

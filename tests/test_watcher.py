@@ -1,3 +1,5 @@
+
+import isolate  # noqa: F401  (must come first: temporary database)
 import os
 import tempfile
 import threading
@@ -11,6 +13,7 @@ from sentinel.watcher import Watcher
 
 # Tests must never post to a real webhook / bot that is set in the developer's shell.
 os.environ.pop("WEBHOOK_URL", None)
+os.environ["SENTINEL_DESKTOP"] = "0"       # no real pop-ups while testing
 
 
 def evidence(name="web"):
@@ -48,7 +51,7 @@ class WatcherTestCase(unittest.TestCase):
         env = mock.patch.dict(os.environ, {"SENTINEL_DB": os.path.join(self.folder.name, "t.db")})
         env.start()
         self.addCleanup(env.stop)
-        for name in ("SENTINEL_TELEGRAM_TOKEN", "SENTINEL_RETENTION_DAYS", "SENTINEL_SMTP_HOST"):
+        for name in ("SENTINEL_RETENTION_DAYS",):
             os.environ.pop(name, None)
 
         # no real Docker: the watching loops just wait for the stop flag

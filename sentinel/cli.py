@@ -3,14 +3,11 @@ Command line interface.
 
     sentinel check         check all containers right now and print problems
     sentinel watch         keep running: detect, save and print new problems,
-                           recover containers with Ansible, notify on Telegram
+                           recover containers with Ansible, send alerts
     sentinel watch --no-recover   the same, but never change containers
     sentinel history       show problems saved earlier
     sentinel demo          see what Sentinel does, with a fake app (about 10 seconds)
-    sentinel notify-test   check the Telegram setup and send a test message
-    sentinel users add +91XXXXXXXXXX --name Ravi [--admin]
-                           allow a phone number to register for Telegram alerts
-    sentinel users list | remove <phone>
+    sentinel notify-test   send a test pop-up and a test webhook message
     sentinel gui           open the graphical interface in your browser
     sentinel try-image IMAGE [--container NAME] [--replace]
                            test a new image next to the running container first
@@ -19,7 +16,7 @@ Command line interface.
 
 This file connects the collector (Docker), the rules (diagnosis), the
 store (SQLite), the ticket printer, the recovery manager (Ansible) and
-the notifier (Telegram) together.
+the notifier together.
 """
 
 import argparse
@@ -33,7 +30,7 @@ from datetime import datetime
 import docker
 
 from sentinel.recovery import automation
-from sentinel.notifications import bot
+from sentinel.notifications import desktop, webhook
 from sentinel.monitoring import collector
 from sentinel.interface import demo
 from sentinel import config, envfile
@@ -41,7 +38,6 @@ from sentinel.watcher import Watcher
 from sentinel.notifications import notifier as notifier_module
 from sentinel.storage import store
 from sentinel.monitoring import tracker
-from sentinel.accounts import users
 from sentinel.interface.ticket import print_ticket
 
 
@@ -133,15 +129,8 @@ def run_watch(recover):
     if warning:
         print("WARNING: " + warning)
 
-    if notifier_module.is_configured():
-        active = [user for user in users.list_users() if user["status"] == users.STATUS_ACTIVE]
-        username = bot.bot_username()
-        print("Telegram alerts: ON - " + str(len(active)) + " registered user(s)")
-        if username:
-            print("    New users register at https://t.me/" + username +
-                  " (admin allows numbers with 'sentinel users add')")
-    else:
-        print("Telegram alerts: OFF (set SENTINEL_TELEGRAM_TOKEN, see 'sentinel notify-test')")
+    print("Desktop notifications: " + ("ON" if desktop.is_enabled() and desktop.is_available() else "OFF"))
+    print("Webhook: " + ("ON" if webhook.is_configured() else "OFF (set WEBHOOK_URL or use the interface)"))
 
     if not recover:
         print("Auto-recovery: OFF (--no-recover). Sentinel only diagnoses and notifies.")
@@ -201,11 +190,10 @@ def run_db(arguments):
 
 
 def run_truncate(arguments):
-    accounts = arguments.everything
-    tickets = arguments.tickets or arguments.all or accounts
-    snapshots = arguments.snapshots or arguments.all or accounts
+    tickets = arguments.tickets or arguments.all
+    snapshots = arguments.snapshots or arguments.all
     if not (tickets or snapshots):
-        print("Say what to clear: --tickets, --snapshots, --all (both) or --everything (also users and subscribers).")
+        print("Say what to clear: --tickets, --snapshots, --all (both).")
         sys.exit(1)
 
     what = []
@@ -213,8 +201,6 @@ def run_truncate(arguments):
         what.append("tickets")
     if snapshots:
         what.append("snapshots (including the 'last good' versions used for rollback)")
-    if accounts:
-        what.append("users, subscribers and settings")
     print("This will permanently delete: " + ", ".join(what) + ".")
     print("Database: " + store.get_db_path())
 
@@ -226,7 +212,7 @@ def run_truncate(arguments):
     if not arguments.no_backup:
         print("Backup saved to " + store.backup())
 
-    removed = store.truncate(tickets=tickets, snapshots=snapshots, accounts=accounts)
+    removed = store.truncate(tickets=tickets, snapshots=snapshots)
     print("Deleted " + ", ".join(str(count) + " " + table for table, count in removed.items()) + ".")
 
 
@@ -376,80 +362,24 @@ def run_history(limit):
 
 def run_notify_test():
     """
-    Check the Telegram setup and send a test message to every registered user.
+    Send one test message on each channel that is set up.
     """
-    if not notifier_module.is_configured():
-        print("SENTINEL_TELEGRAM_TOKEN is not set.")
-        print("  1. In Telegram, open @BotFather, send /newbot and follow the steps.")
-        print("  2. export SENTINEL_TELEGRAM_TOKEN=\"<the token BotFather gives you>\"")
-        print("  3. Allow your own number:   sentinel users add +91XXXXXXXXXX --name \"You\" --admin")
-        print("  4. Start Sentinel (sentinel watch), open your bot in Telegram, press Start")
-        print("     and share your phone number.")
+    if desktop.is_available():
+        print("Desktop: " + desktop.run(desktop.build_command("info", "test", ["Desktop notifications are working."]))[1])
+    else:
+        print("Desktop: not available (Linux with notify-send is needed).")
+
+    if not webhook.is_configured():
+        print("Webhook: not set (WEBHOOK_URL).")
         return
-
-    username = bot.bot_username()
-    if username == "":
-        print("The token was refused by Telegram. Check SENTINEL_TELEGRAM_TOKEN.")
+    payload = webhook.build_payload("info", "test message", [], "",
+                                    notifier_module.format_message("info", "test message", []))
+    try:
+        webhook.send(payload)
+    except webhook.WebhookError as error:
+        print("Webhook: FAILED - " + str(error))
         return
-    print("Bot: https://t.me/" + username)
-
-    active = [user for user in users.list_users() if user["status"] == users.STATUS_ACTIVE]
-    if len(active) == 0:
-        print("No registered users yet. Add a number with 'sentinel users add', start 'sentinel watch',")
-        print("then open the bot link above, press Start and share your phone number.")
-        return
-
-    text = notifier_module.format_message("info", "test message", [
-        "Telegram alerts are working. Send /status to see what you receive.",
-    ])
-    for user in active:
-        try:
-            notifier_module.send_message(user["chat_id"], text)
-            print("  sent to " + user["name"] + " (" + users.mask_phone(user["phone"]) + ")")
-        except notifier_module.TelegramError as error:
-            print("  FAILED for " + user["name"] + ": " + str(error))
-
-
-def run_users(arguments):
-    """
-    sentinel users add / list / remove
-    """
-    if arguments.users_command == "add":
-        phone = " ".join(arguments.phone)
-        try:
-            user, created = users.add_user(phone, arguments.name or "", admin=arguments.admin)
-        except users.PhoneError as error:
-            print(error)
-            sys.exit(1)
-        if not user["name"]:
-            users.update(user["phone"], name=user["phone"])
-        what = "Added" if created else "Updated"
-        print(what + " " + user["phone"] + (" as admin" if arguments.admin else "") + ".")
-        if user["status"] == users.STATUS_INVITED:
-            username = bot.bot_username() if notifier_module.is_configured() else ""
-            link = "https://t.me/" + username if username else "your Sentinel bot in Telegram"
-            print("Next: they open " + link + ", press Start and share their phone number.")
-        return
-
-    if arguments.users_command == "remove":
-        try:
-            removed = users.remove_user(" ".join(arguments.phone))
-        except users.PhoneError as error:
-            print(error)
-            sys.exit(1)
-        print("Removed." if removed else "No user with that number.")
-        return
-
-    all_users = users.list_users()
-    if len(all_users) == 0:
-        print("No users yet. Add one:  sentinel users add +91XXXXXXXXXX --name \"Name\" [--admin]")
-        return
-    print("%-18s %-16s %-7s %-8s %s" % ("NAME", "PHONE", "ROLE", "STATUS", "ALERTS / CONTAINERS"))
-    for user in all_users:
-        alerts = "all" if len(user["alert_types"]) == len(users.ALERT_TYPES) else ",".join(user["alert_types"]) or "none"
-        containers = "all" if user["containers"] is None else ",".join(user["containers"])
-        print("%-18s %-16s %-7s %-8s %s / %s" % (user["name"][:18], user["phone"], user["role"],
-                                                 user["status"], alerts, containers))
+    print("Webhook: test message delivered.")
 
 
 def main():
@@ -474,21 +404,7 @@ def main():
     history_parser.add_argument("-n", type=int, default=10, help="how many to show (default 10)")
 
     commands.add_parser("demo", help="see what Sentinel does, with a fake app (about 10 seconds)")
-    commands.add_parser("notify-test", help="check the Telegram setup and send a test message")
-
-    web_parser = commands.add_parser("web", help="sign-up page where people enter their email/Telegram for alerts")
-    web_parser.add_argument("--host", default="127.0.0.1", help="use 0.0.0.0 to let other devices open it")
-    web_parser.add_argument("--port", type=int, default=8080)
-
-    users_parser = commands.add_parser("users", help="manage who receives Telegram alerts")
-    users_commands = users_parser.add_subparsers(dest="users_command", required=True)
-    add_parser = users_commands.add_parser("add", help="allow a phone number to register for alerts")
-    add_parser.add_argument("phone", nargs="+", help="with country code, e.g. +91 98765 43210")
-    add_parser.add_argument("--name", help="the person's name")
-    add_parser.add_argument("--admin", action="store_true", help="also receives admin messages")
-    remove_parser = users_commands.add_parser("remove", help="remove a user")
-    remove_parser.add_argument("phone", nargs="+")
-    users_commands.add_parser("list", help="show all users")
+    commands.add_parser("notify-test", help="send a test pop-up and a test webhook message")
 
     gui_parser = commands.add_parser("gui", help="open the graphical interface in your browser")
     gui_parser.add_argument("--port", type=int, default=8765, help="port for the interface (default 8765)")
@@ -513,8 +429,7 @@ def main():
     truncate_parser = db_commands.add_parser("truncate", help="delete data on purpose (asks first, saves a backup)")
     truncate_parser.add_argument("--tickets", action="store_true", help="clear saved problems")
     truncate_parser.add_argument("--snapshots", action="store_true", help="clear the run history used for 'what changed' and rollback")
-    truncate_parser.add_argument("--all", action="store_true", help="clear tickets and snapshots (users are kept)")
-    truncate_parser.add_argument("--everything", action="store_true", help="also clear users, subscribers and settings")
+    truncate_parser.add_argument("--all", action="store_true", help="clear tickets and snapshots")
     truncate_parser.add_argument("--yes", action="store_true", help="do not ask for confirmation")
     truncate_parser.add_argument("--no-backup", action="store_true", help="do not save a backup first")
     backup_parser = db_commands.add_parser("backup", help="copy the database (safe while 'watch' runs)")
@@ -527,11 +442,6 @@ def main():
             run_check()
         elif arguments.command == "notify-test":
             run_notify_test()
-        elif arguments.command == "web":
-            from sentinel.interface import web
-            web.run_web(arguments.host, arguments.port)
-        elif arguments.command == "users":
-            run_users(arguments)
         elif arguments.command == "watch":
             run_watch(not arguments.no_recover)
         elif arguments.command == "db":

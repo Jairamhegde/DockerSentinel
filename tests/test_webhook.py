@@ -1,4 +1,6 @@
 """
+
+import isolate  # noqa: F401  (must come first: temporary database)
 Tests for the .env reader (sentinel/envfile.py) and the webhook sender
 (sentinel/notifications/webhook.py).
 
@@ -23,6 +25,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 os.environ.pop("WEBHOOK_URL", None)
 
 from sentinel import envfile  # noqa: E402
+from sentinel.storage import store  # noqa: E402
+from sentinel.notifications import outbox  # noqa: E402
 from sentinel.notifications import notifier, webhook  # noqa: E402
 import time  # noqa: E402
 
@@ -327,26 +331,34 @@ def wait_until(condition, seconds=5):
 
 
 class NotifierWebhookTests(unittest.TestCase):
-    """The webhook as part of the Notifier: alerts go out next to Telegram."""
+    """The webhook as part of the Notifier: alerts go out from the queue."""
 
     def setUp(self):
         self.server = FakeWebhookServer()
         self.addCleanup(self.server.stop)
         self.printed = []
 
-        # No Telegram, no email: only the webhook is switched on.
+        # The webhook is switched on.
         patcher = mock.patch.dict(os.environ, {"WEBHOOK_URL": self.server.url})
         patcher.start()
         self.addCleanup(patcher.stop)
-        os.environ.pop("SENTINEL_TELEGRAM_TOKEN", None)
-
-        # The waiting time before a retry is not needed in a test.
-        sleeper = mock.patch.object(notifier.time, "sleep")
-        sleeper.start()
-        self.addCleanup(sleeper.stop)
+        
+        # A database per test, and no waiting between retries.
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        database = mock.patch.dict(os.environ, {"SENTINEL_DB": os.path.join(folder.name, "t.db")})
+        database.start()
+        self.addCleanup(database.stop)
+        for patch in (mock.patch.object(outbox, "RETRY_SECONDS", (0,)), mock.patch.object(outbox, "POLL_SECONDS", 0.02)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.alerts = []
+        self.addCleanup(lambda: [item.close() for item in self.alerts])
 
     def make_notifier(self):
-        return notifier.Notifier(printer=self.printed.append, find_recipients=lambda *a: [], find_subscribers=lambda: [])
+        alerts = notifier.Notifier(printer=self.printed.append)
+        self.alerts.append(alerts)
+        return alerts
 
     def test_an_alert_is_posted_to_the_webhook(self):
         alerts = self.make_notifier()
@@ -372,11 +384,9 @@ class NotifierWebhookTests(unittest.TestCase):
                          ["cannot_recover", "failed", "failed_again", "memory_leak", "recovered"])
 
     def test_system_messages_are_never_posted(self):
-        # "admin" messages hold private details such as phone numbers.
         alerts = self.make_notifier()
 
-        alerts.notify("admin", "Ravi registered +91 98765 43210", ["private"])
-        alerts.notify("info", "hello", [])
+        alerts.notify("info", "hello", ["private"])
         alerts.notify("failed", "real alert", [], container="web")
 
         self.assertTrue(wait_until(lambda: len(self.server.received) >= 1))
@@ -408,7 +418,7 @@ class NotifierWebhookTests(unittest.TestCase):
         alerts.notify("failed", "web crashed", [], container="web")
 
         self.assertTrue(wait_until(lambda: len(self.server.received) == 3))
-        self.assertFalse(any("failed" in line and "webhook message" in line for line in self.printed))
+        self.assertTrue(wait_until(lambda: store.outbox_summary()["sent"] == 1))
 
     def test_a_refusal_is_not_retried(self):
         self.server.status = 404                   # wrong address: trying again cannot help
@@ -419,15 +429,17 @@ class NotifierWebhookTests(unittest.TestCase):
         self.assertTrue(wait_until(lambda: any("webhook message failed" in line for line in self.printed)))
         self.assertEqual(len(self.server.received), 1)
 
-    def test_giving_up_is_reported_without_the_secret_address(self):
+    def test_an_outage_keeps_the_alert_and_reports_it_without_the_secret_address(self):
         self.server.status = 500
         alerts = self.make_notifier()
 
         alerts.notify("failed", "web crashed", [], container="web")
 
-        self.assertTrue(wait_until(lambda: any("webhook message failed" in line for line in self.printed)))
-        self.assertEqual(len(self.server.received), notifier.MAX_RETRIES + 1)
-        for line in self.printed:
+        self.assertTrue(wait_until(lambda: len(self.server.received) >= 3))
+        alerts.close()
+        self.assertEqual(store.outbox_summary()["pending"], 1)
+        self.assertEqual(sum("webhook message failed" in line for line in self.printed), 1)
+        for line in self.printed + [store.outbox_summary()["last_error"]]:
             self.assertNotIn("abc123", line)
             self.assertNotIn("secret", line)
 

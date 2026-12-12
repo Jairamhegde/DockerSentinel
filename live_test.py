@@ -4,7 +4,7 @@ DockerSentinel live test.
 
 Runs the whole workflow for real, with no manual steps:
 
-    1. checks the prerequisites (Docker, Ansible, community.docker, Telegram)
+    1. checks the prerequisites (Docker, Ansible, community.docker)
     2. starts `sentinel watch` in the background
     3. creates containers, breaks them on purpose, and waits for Sentinel to
        diagnose, recover them with Ansible and send the notifications
@@ -15,11 +15,7 @@ Runs the whole workflow for real, with no manual steps:
     python3 live_test.py --list                show the scenarios
     python3 live_test.py --keep                do not remove containers at the end
 
-Telegram: if SENTINEL_TELEGRAM_TOKEN is set, registered users receive the
-alerts on their phones (see README, "Telegram setup"). Without it, the
-alerts are only printed here.
-
-Full Sentinel output is saved to live_test.log.
+Set WEBHOOK_URL to also receive the alerts on your webhook.
 """
 
 import io
@@ -83,17 +79,11 @@ def check_prerequisites():
     else:
         problems.append("Ansible missing:  sudo apt install ansible")
 
-    from sentinel.notifications import notifier
-    from sentinel.accounts import users
-    if notifier.is_configured():
-        active = [user for user in users.list_users() if user["status"] == users.STATUS_ACTIVE]
-        if active:
-            say("  " + GREEN + "ok" + RESET + "  Telegram: alerts go to " + ", ".join(u["name"] for u in active))
-        else:
-            say("  " + YELLOW + "!!" + RESET + "  Telegram token is set, but nobody is registered yet - "
-                "alerts are only printed (see README, 'Telegram setup')")
+    from sentinel.notifications import webhook
+    if webhook.is_configured():
+        say("  " + GREEN + "ok" + RESET + "  Alerts are also sent to the webhook")
     else:
-        say("  " + YELLOW + "!!" + RESET + "  Telegram not set up (SENTINEL_TELEGRAM_TOKEN) - alerts are only printed here")
+        say("  " + YELLOW + "!!" + RESET + "  No webhook set (WEBHOOK_URL) - alerts are printed here")
 
     if problems:
         say()
@@ -146,7 +136,7 @@ class SentinelProcess:
             self.log.flush()
             with self.lock:
                 self.lines.append(line)
-            if line.startswith(("[notify]", "[recovery]", "[bot]")):
+            if line.startswith(("[notify]", "[recovery]")):
                 say("  " + DIM + "sentinel> " + RESET + line)
             elif line.startswith("         ") and self.lines and len(self.lines) > 1:
                 previous = self.lines[-2]

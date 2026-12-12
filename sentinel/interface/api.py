@@ -13,8 +13,6 @@ copied to interface/static/) talks to this file over JSON:
     GET/PUT /api/settings                 settings (secrets are never sent back)
     GET  /api/db                          database health
     POST /api/db/backup | prune | truncate
-    GET/POST /api/users, DELETE /api/users/<phone>    Telegram recipients (+ the bot's name)
-    GET/POST /api/subscribers, DELETE /api/subscribers/<email>    email recipients
     POST /api/notify/test                 send a test message on one channel
     POST /api/checks, GET /api/checks/<id>, POST /api/checks/<id>/replace
                                           pre-deploy check of a new image
@@ -45,9 +43,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import docker
 
 from sentinel import config
-from sentinel.accounts import subscribers, users
 from sentinel.monitoring import tracker
-from sentinel.notifications import bot, notifier, webhook, mailer
+from sentinel.notifications import desktop, notifier, webhook
 from sentinel.recovery import automation, preflight, sourcefix
 from sentinel.storage import store
 
@@ -169,7 +166,6 @@ class ApiServer:
         self.checks = {}                # id -> pre-deploy check (see start_check)
         self.checks_lock = threading.Lock()
         self.fixes = {}                 # correction id -> {"state", "message"} of "apply and rebuild"
-        self.bot_cache = (0.0, "")      # (when it was asked, the bot's name): asking Telegram is slow
         self.httpd = None
         self.thread = None
         self.port = None
@@ -253,13 +249,9 @@ class ApiServer:
             ("POST", r"/api/db/backup", self.post_backup),
             ("POST", r"/api/db/prune", self.post_prune),
             ("POST", r"/api/db/truncate", self.post_truncate),
-            ("GET", r"/api/users", self.get_users),
-            ("POST", r"/api/users", self.post_user),
-            ("DELETE", r"/api/users/([^/]+)", self.delete_user),
-            ("GET", r"/api/subscribers", self.get_subscribers),
-            ("POST", r"/api/subscribers", self.post_subscriber),
-            ("DELETE", r"/api/subscribers/([^/]+)", self.delete_subscriber),
             ("POST", r"/api/notify/test", self.post_notify_test),
+            ("GET", r"/api/notify/queue", self.get_queue),
+            ("POST", r"/api/notify/queue/retry", self.retry_queue),
             ("GET", r"/api/corrections", self.get_corrections),
             ("GET", r"/api/corrections/(\d+)", self.get_correction),
             ("POST", r"/api/corrections/(\d+)/folder", self.post_folder),
@@ -306,12 +298,10 @@ class ApiServer:
                 "platform": platform.system(),
                 "python": platform.python_version(),
                 "ansible": automation.ansible_available(),
-                "telegram": notifier.is_configured(),
                 "webhook": webhook.is_configured(),
-                "email": mailer.is_configured(),
+                "desktop": desktop.is_available(),
                 "database": version,
                 "database_warning": store.path_warning(),
-                "users": len(users.list_users()),
             },
         }
 
@@ -468,10 +458,6 @@ class ApiServer:
         alert settings to take effect (restart_required says so).
         """
         updates = need_object(body)
-        for key in updates:
-            field = config.FIELDS_BY_KEY.get(key)
-            if field is not None and field.get("gui") is False:
-                raise ApiError(400, field["label"] + " is set by whoever runs DockerSentinel, in the .env file. It cannot be changed here.")
         try:
             config.save(updates)
         except config.ConfigError as error:
@@ -506,7 +492,7 @@ class ApiServer:
         "confirm": "DELETE" (the page asks the user to type it). A backup is
         saved first unless "backup": false.
 
-        Body: {"tickets": bool, "snapshots": bool, "accounts": bool, "confirm": "DELETE"}
+        Body: {"tickets": bool, "snapshots": bool, "confirm": "DELETE"}
         """
         options = need_object(body)
         if options.get("confirm") != "DELETE":
@@ -514,170 +500,45 @@ class ApiServer:
 
         tickets = options.get("tickets") is True
         snapshots = options.get("snapshots") is True
-        accounts = options.get("accounts") is True
-        if not (tickets or snapshots or accounts):
+        if not (tickets or snapshots):
             raise ApiError(400, "Choose what to delete.")
 
         backup_path = None
         if options.get("backup", True) is not False:
             backup_path = store.backup()
-        removed = store.truncate(tickets=tickets, snapshots=snapshots, accounts=accounts)
+        removed = store.truncate(tickets=tickets, snapshots=snapshots)
         return 200, {"removed": removed, "backup": backup_path}
 
-    # -- people --------------------------------------------------------------
+    # -- notifications -------------------------------------------------------
 
-    def get_users(self, query, body):
-        """GET /api/users: people who receive Telegram alerts (phone numbers masked for display)."""
-        rows = []
-        for user in users.list_users():
-            rows.append({
-                "phone": user["phone"],
-                "phone_masked": users.mask_phone(user["phone"]),
-                "name": user["name"],
-                "role": user["role"],
-                "status": user["status"],
-                "alert_types": user["alert_types"],
-                "containers": user["containers"],
-                "muted_until": user["muted_until"],
-                "registered_at": user["registered_at"],
-            })
-        return 200, {"users": rows, "configured": notifier.is_configured(), "bot": self.telegram_bot_name()}
+    def get_queue(self, query, body):
+        """GET /api/notify/queue: how many webhook alerts are waiting, sent or failed."""
+        return 200, store.outbox_summary()
 
-    def telegram_bot_name(self):
-        """
-        The Telegram bot's user name (people open t.me/<name> and press Start), or "" when
-        the bot is not set up or Telegram cannot be reached. The answer is kept for 10 minutes
-        (1 minute after a failure), because asking Telegram takes a network round trip.
-        """
-        if not notifier.is_configured():
-            return ""
-        asked, name = self.bot_cache
-        if time.monotonic() - asked < (600 if name else 60) and asked > 0:
-            return name
-        try:
-            name = bot.bot_username()
-        except Exception:
-            name = ""
-        self.bot_cache = (time.monotonic(), name)
-        return name
-
-    def post_user(self, query, body):
-        """POST /api/users {"phone", "name", "admin"}: allow a phone number to register."""
-        options = need_object(body)
-        phone = options.get("phone")
-        name = options.get("name")
-        if not isinstance(phone, str) or not isinstance(name, str) or name.strip() == "" or len(name) > 80:
-            raise ApiError(400, "Enter a phone number and a name.")
-        try:
-            user, created = users.add_user(phone, name.strip(), options.get("admin") is True)
-        except users.PhoneError as error:
-            raise ApiError(400, str(error))
-        return (201 if created else 200), {"phone_masked": users.mask_phone(user["phone"]), "created": created}
-
-    def delete_user(self, query, body, phone):
-        """DELETE /api/users/<phone>: remove a person."""
-        try:
-            removed = users.remove_user(urllib.parse.unquote(phone))
-        except users.PhoneError as error:
-            raise ApiError(400, str(error))
-        if not removed:
-            raise ApiError(404, "There is no such user.")
-        return 200, {"removed": True}
-
-    def get_subscribers(self, query, body):
-        """GET /api/subscribers: people who signed up on the web page (their link codes are not sent)."""
-        rows = []
-        for item in subscribers.list_all():
-            rows.append({
-                "name": item["name"],
-                "email": item["email"],
-                "telegram": bool(item["chat_id"]),
-                "active": bool(item["active"]),
-                "created_at": item["created_at"],
-            })
-        return 200, {"subscribers": rows}
-
-    def post_subscriber(self, query, body):
-        """
-        POST /api/subscribers {"email"}: start sending email alerts to this address. (The name
-        is taken from the part before the "@"; people who sign up on the web page give their own.)
-        """
-        options = need_object(body)
-        email = options.get("email")
-        if not isinstance(email, str) or "@" not in email:
-            raise ApiError(400, "Enter an email address.")
-        email = email.strip().lower()
-        existing = {item["email"] for item in subscribers.list_all() if item["active"]}
-        try:
-            item = subscribers.sign_up(email.split("@")[0][:80] or "recipient", email, False)
-        except subscribers.SignupError as error:
-            raise ApiError(400, str(error))
-        return (200 if item["email"] in existing else 201), {"email": item["email"]}
-
-    def delete_subscriber(self, query, body, email):
-        """DELETE /api/subscribers/<email>: stop sending email alerts to this address."""
-        email = urllib.parse.unquote(email).strip().lower()
-        if email not in {item["email"] for item in subscribers.list_all() if item["active"]}:
-            raise ApiError(404, "That address is not receiving alerts.")
-        subscribers.unsubscribe_email(email)
-        return 200, {"removed": True}
+    def retry_queue(self, query, body):
+        """POST /api/notify/queue/retry: queue the failed webhook alerts again."""
+        return 200, {"retried": store.outbox_retry_failed()}
 
     def post_notify_test(self, query, body):
         """
-        POST /api/notify/test {"channel": "telegram" | "webhook" | "email", "to": address}:
-        send one test message on that channel, using the SAVED settings.
-        Always answers 200 with {"channel", "ok", "message"}; a channel that is not set
-        up or refuses the message is a normal answer ("ok": false), not a server error.
-        Telegram also reports "configured", "bot", "sent" and "failed".
+        POST /api/notify/test {"channel": "desktop" | "webhook"}: send one test
+        message on that channel. Always answers 200 with {"channel", "ok",
+        "message"}; a channel that is not set up is a normal answer, not an error.
         """
-        options = need_object(body)
-        channel = options.get("channel", "telegram")
-        if channel == "telegram":
-            return 200, self.test_telegram()
+        channel = need_object(body).get("channel")
+        if channel == "desktop":
+            return 200, self.test_desktop()
         if channel == "webhook":
             return 200, self.test_webhook()
-        if channel == "email":
-            to = options.get("to")
-            if not isinstance(to, str) or not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", to.strip()) or len(to) > 200:
-                raise ApiError(400, "Enter the email address to send the test to.")
-            return 200, self.test_email(to.strip())
-        raise ApiError(400, "Unknown channel. Use telegram, webhook or email.")
+        raise ApiError(400, "Unknown channel. Use desktop or webhook.")
 
-    def test_telegram(self):
-        """
-        Send a test message to every registered Telegram user.
-        """
-        if not notifier.is_configured():
-            return {"channel": "telegram", "ok": False, "configured": False, "sent": [], "failed": [],
-                    "message": "The Telegram bot token is not set (Settings)."}
-
-        username = bot.bot_username()
-        if username == "":
-            return {"channel": "telegram", "ok": False, "configured": True, "bot": "", "sent": [], "failed": [],
-                    "message": "Telegram refused the token. Check it in Settings."}
-
-        text = notifier.format_message("info", "test message", [
-            "Telegram alerts are working. Send /status to see what you receive.",
-        ])
-        sent = []
-        failed = []
-        for user in users.list_users():
-            if user["status"] != users.STATUS_ACTIVE:
-                continue
-            try:
-                notifier.send_message(user["chat_id"], text)
-                sent.append(user["name"])
-            except notifier.TelegramError as error:
-                failed.append({"name": user["name"], "error": str(error)})
-
-        if sent:
-            message = "Sent to " + ", ".join(sent) + "."
-        else:
-            message = "The bot works, but nobody has registered yet. Allow a number below, then open the bot."
-        if failed:
-            message += " Failed for: " + ", ".join(item["name"] for item in failed) + "."
-        return {"channel": "telegram", "ok": bool(sent) and not failed, "configured": True, "bot": username,
-                "sent": sent, "failed": failed, "message": message}
+    def test_desktop(self):
+        """Show one test pop-up on this computer (also when pop-ups are switched off)."""
+        if not desktop.is_available():
+            return {"channel": "desktop", "ok": False,
+                    "message": "This computer has no notify-send (Linux: install libnotify)."}
+        ok, message = desktop.run(desktop.build_command("info", "test", ["Desktop notifications are working."]))
+        return {"channel": "desktop", "ok": ok, "message": message}
 
     def test_webhook(self):
         """
@@ -693,19 +554,6 @@ class ApiServer:
         except webhook.WebhookError as error:
             return {"channel": "webhook", "ok": False, "message": str(error)}
         return {"channel": "webhook", "ok": True, "message": "The test message was delivered."}
-
-    def test_email(self, to):
-        """
-        Send a test email to `to` through the saved mail server.
-        """
-        if not mailer.is_configured():
-            return {"channel": "email", "ok": False, "message": "No mail server is set (Settings)."}
-
-        try:
-            mailer.send_email(to, "DockerSentinel test message", "Email alerts are working.")
-        except Exception as error:
-            return {"channel": "email", "ok": False, "message": "Could not send: " + type(error).__name__ + ": " + str(error)[:160]}
-        return {"channel": "email", "ok": True, "message": "The test email was sent to " + to + "."}
 
     # -- pre-deploy checks ---------------------------------------------------
 

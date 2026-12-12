@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   formatBytes, formatTime, formatClock, shorten, shortId, sentence, actionLabel, resultLabel, resultTone,
-  stepTitle, plainText, personStatus, containerTone, parseChange, splitFindings, archivedOwner, ALERT_KINDS, kindsFromSetting, settingFromKinds, checkCommand,
+  stepTitle, plainText, containerTone, parseChange, splitFindings, archivedOwner, ALERT_KINDS, kindsFromSetting, settingFromKinds, checkCommand,
 } from './format.js'
 import { parseTokenFromHash, captureToken, hashWithoutToken } from './token.js'
 
@@ -125,14 +125,6 @@ test('splitFindings', () => {
   assert.deepEqual(splitFindings([why]), { change: null, others: [why] })
   assert.deepEqual(splitFindings(undefined), { change: null, others: [] })
   assert.equal(splitFindings([{ cause: 'other', details: ['y'] }]).change, null)
-})
-
-test('personStatus', () => {
-  assert.deepEqual(personStatus('active'), { tone: 'run', label: 'Receiving alerts' })
-  assert.equal(personStatus('invited').tone, 'fix')
-  assert.match(personStatus('invited').label, /press Start/)
-  assert.equal(personStatus('stopped').tone, 'idle')
-  assert.equal(personStatus(undefined).label, 'Stopped')
 })
 
 test('archivedOwner', () => {

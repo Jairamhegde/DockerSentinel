@@ -1,4 +1,6 @@
 """
+
+import isolate  # noqa: F401  (must come first: temporary database)
 Tests for the diagnosis rules (sentinel/diagnosis/rules.py).
 
 Run them with:   python3 -m unittest discover tests

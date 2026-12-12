@@ -669,7 +669,7 @@ def check_health(evidence):
 ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 
 # A log line longer than this is shortened, so one huge line cannot flood
-# a ticket or a Telegram message.
+# a ticket or an alert.
 MAX_LOG_LINE = 200
 
 

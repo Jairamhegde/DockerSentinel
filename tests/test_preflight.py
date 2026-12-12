@@ -1,3 +1,5 @@
+
+import isolate  # noqa: F401  (must come first: temporary database)
 """Tests for the pre-check ("sentinel try-image"): settings, the verdict, the runner, replace, and the CLI exit codes."""
 
 import argparse

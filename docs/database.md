@@ -5,21 +5,21 @@ DockerSentinel keeps everything in one embedded **SQLite** file. There is no dat
 | | |
 |---|---|
 | File | `~/.docker-sentinel/sentinel.db`, on Windows `%LOCALAPPDATA%\\DockerSentinel\\sentinel.db` (change with `SENTINEL_DB`) |
-| Settings file | `config.json` in the same folder: alert tokens and limits saved from the interface (owner-readable only, **not** in the database) |
+| Settings file | `config.json` in the same folder: the webhook address, desktop on/off, alert kinds and limits saved from the interface (owner-readable only, **not** in the database) |
 | Code | `sentinel/storage/store.py` (schema, migrations, prune, truncate, backup) |
-| Schema version | stored in `PRAGMA user_version` (currently **3**) |
+| Schema version | stored in `PRAGMA user_version` (currently **6**) |
 | Retention | forever by default; removed only by `sentinel db prune` / `truncate`, or if `SENTINEL_RETENTION_DAYS` is set |
 
 ## Overview
 
-Three groups of tables, with **no foreign keys** between them (see [Design decisions](#design-decisions)):
+Two groups of tables, with **no foreign keys** between them (see [Design decisions](#design-decisions)):
 
 ```
- Monitoring data                              Alert recipients
- ───────────────                              ────────────────
- diagnoses   one row per failure (ticket)     users         Telegram users (admin-approved phones)
- snapshots   one row per container run        subscribers   people who signed up on the web page
- actions     what recovery did (history)      settings      small key/value store (bot state)
+ Monitoring data                              Other
+ ───────────────                              ─────
+ diagnoses   one row per failure (ticket)     outbox        alerts for the webhook
+ snapshots   one row per container run        corrections   start commands that were fixed
+ actions     what recovery did (history)
  events      rolling activity log
 ```
 
@@ -98,6 +98,8 @@ A `good` snapshot stays `good` (a later restart does not undo that it worked), a
 }
 ```
 
+Keys starting with `_` (`_argv.command`, `_argv.entrypoint`) keep the exact start command so it can be put back; they are not compared.
+
 Values that change on every run (container ID, IP, hostname, creation time) are left out. **Environment values are stored only as a SHA-256 fingerprint (`hash:…`), never in clear text**, because they may be passwords. Two runs differ in `env.X` only if the value really changed.
 
 - **Index:** `idx_snapshots_app (app_key, status, taken_at)` for "latest good snapshot of this app", looked up on every failure.
@@ -109,7 +111,7 @@ Values that change on every run (container ID, IP, hostname, creation time) are 
 | `id` | INTEGER PK AUTOINCREMENT | |
 | `at` | TEXT NOT NULL | When it happened (ISO 8601). Used by `prune`. |
 | `container` | TEXT NOT NULL | Container name. |
-| `action` | TEXT NOT NULL | `restart`, `raise_memory`, `rollback`, `retry_pull`, or `incident` for an outcome that is not a playbook. |
+| `action` | TEXT NOT NULL | `restart`, `raise_memory`, `rollback`, `retry_pull`, `fix_command`, or `incident` for an outcome that is not a playbook. |
 | `attempt` | INTEGER NOT NULL DEFAULT 0 | 1, 2, 3 … within the incident (0 when not applicable). |
 | `result` | TEXT NOT NULL | `ok`, `failed`, `recovered`, `gave_up`, or `suggested` (monitor-only mode: nothing was changed). |
 | `detail` | TEXT NOT NULL DEFAULT '' | A short sentence, at most 1000 characters. |
@@ -123,59 +125,34 @@ Written by `RecoveryManager` (`recovery/engine.py`); shown on the interface's *R
 | `id` | INTEGER PK AUTOINCREMENT | The interface asks for "lines after id N" to fetch only new ones. |
 | `at` | TEXT NOT NULL | |
 | `level` | TEXT NOT NULL | `info`, `warning`, `error`, `ticket` or `alert`. |
-| `source` | TEXT NOT NULL | Which part wrote it: `watcher`, `docker`, `recovery`, `notify`, `bot`, `api` … |
+| `source` | TEXT NOT NULL | Which part wrote it: `watcher`, `docker`, `recovery`, `notify`, `api` … |
 | `message` | TEXT NOT NULL | One line, at most 2000 characters. |
 
 This is the one **rolling** table: only the newest `MAX_EVENTS` (20 000) lines are kept, so a noisy container can never fill the disk. Tickets, snapshots and actions are never capped. Written by the `Watcher` (`watcher.py`).
 
-### `users` — Telegram alert recipients
+### `corrections` — start commands Sentinel fixed
+
+One row per container: the wrong and the corrected command, why, whether it was applied, the kept container and the source folder chosen for it.
+
+### `outbox` — webhook queue
 
 | Column | Type | Notes |
 |---|---|---|
-| `phone` | TEXT PK | Normalized with country code, e.g. `+919876543210`. Added by an admin first. |
-| `name` | TEXT NOT NULL | |
-| `role` | TEXT NOT NULL | `admin` or `member`. |
-| `status` | TEXT NOT NULL | `invited` (number allowed, not registered) → `active` → `stopped` (sent /stop or blocked the bot). |
-| `chat_id` | INTEGER UNIQUE | Telegram chat, set when the person shares their number with the bot. |
-| `telegram_name` | TEXT NOT NULL DEFAULT '' | |
-| `alert_types` | TEXT NOT NULL | **JSON** list of the alert kinds they want (`failed`, `failed_again`, `recovered`, `cannot_recover`, `memory_leak`). |
-| `containers` | TEXT | **JSON** list of container names, or NULL for all containers. |
-| `muted_until` | TEXT | No messages before this time. |
-| `added_at` | TEXT NOT NULL | |
-| `registered_at` | TEXT | |
+| `event_id` | TEXT NOT NULL **UNIQUE** | Sent as `id`, so a receiver can ignore a repeat. |
+| `payload` | TEXT NOT NULL | **JSON** message, password-like values hidden. The webhook address is never stored. |
+| `status` | TEXT NOT NULL | `pending`, `sent` or `failed`. |
+| `attempts`, `next_try`, `error` | | Retry state. |
 
-Unknown phone numbers are refused, so strangers who find the bot get nothing.
-
-### `subscribers` — web sign-up
-
-| Column | Type | Notes |
-|---|---|---|
-| `id` | INTEGER PK AUTOINCREMENT | |
-| `name` | TEXT NOT NULL | |
-| `email` | TEXT NOT NULL **UNIQUE** | Stored lower-case; signing up again updates the same row. |
-| `want_telegram` | INTEGER NOT NULL | 0/1. |
-| `token` | TEXT NOT NULL **UNIQUE** | `sub_…` random code the person sends to the bot to link their Telegram. |
-| `chat_id` | INTEGER UNIQUE | Set once linked. |
-| `active` | INTEGER NOT NULL DEFAULT 1 | 0 after unsubscribing / `/stop`. |
-| `created_at` | TEXT NOT NULL | |
-
-### `settings` — key/value store
-
-| Column | Type | Notes |
-|---|---|---|
-| `key` | TEXT PK | |
-| `value` | TEXT NOT NULL | |
-
-Currently holds `telegram_offset` (the last Telegram update the bot processed, so messages are not handled twice after a restart).
+Only the newest 500 finished messages are kept.
 
 ## Design decisions
 
-- **SQLite, not a server.** Sentinel is a local developer tool: one file, zero processes, almost no memory. WAL mode lets the watcher, web page, bot and recovery workers write at the same time.
+- **SQLite, not a server.** Sentinel is a local developer tool: one file, zero processes, almost no memory. WAL mode lets the watcher, interface and recovery workers write at the same time.
 - **No foreign keys.** `diagnoses` and `snapshots` are linked only by meaning (`container_id`, `app_key`). Containers are removed all the time (`--rm`), so a snapshot must outlive its container, and old tickets must survive pruning of snapshots.
-- **JSON in TEXT columns** (`findings`, `data`, `alert_types`, `containers`). These are only ever read and written whole, never queried by field, so a normalized child table would add joins without any benefit. The settings comparison is done in Python (`diagnosis/changes.py`).
+- **JSON in TEXT columns** (`findings`, `data`, `payload`). These are only ever read and written whole, never queried by field, so a normalized child table would add joins without any benefit. The settings comparison is done in Python (`diagnosis/changes.py`).
 - **Timestamps are ISO 8601 text.** They sort correctly as plain strings, which is what `ORDER BY` and the retention cutoff rely on.
-- **Dedupe in the database.** The `UNIQUE` constraints (`diagnoses`, `snapshots.container_id`, `subscribers.email/token`, `users.chat_id`) enforce what the code assumes, even with concurrent writers.
-- **Secrets.** Raw environment values never reach the database (fingerprints only). Subscriber tokens are stored, so the file is created readable by its owner only (`chmod 600`), and so are backups.
+- **Dedupe in the database.** The `UNIQUE` constraints (`diagnoses`, `snapshots.container_id`, `outbox.event_id`) enforce what the code assumes, even with concurrent writers.
+- **Secrets.** Raw environment values never reach the database (fingerprints only). Logs are stored, so the file is created readable by its owner only (`chmod 600`), and so are backups.
 
 ## Versioning (migrations)
 
@@ -186,6 +163,9 @@ Currently holds `telegram_offset` (the last Telegram update the bot processed, s
 | 1 | All tables above. |
 | 2 | Indexes `idx_snapshots_app` and `idx_diagnoses_detected`. |
 | 3 | Tables `actions` and `events` (recovery history and activity log) for the graphical interface. |
+| 4 | Table `corrections`. |
+| 5 | Table `outbox` (webhook queue). |
+| 6 | Tables of the removed alert channels (`users`, `subscribers`, `settings`) dropped. |
 
 On every connection Sentinel applies any missing migrations, each in its own transaction (a failure rolls back and leaves the last complete version). Before upgrading a database that already has data it saves `<file>.before-v<N>`. **Never edit a released migration: add a new entry at the end.**
 
@@ -198,4 +178,4 @@ sentinel db prune --days N     # delete older data; the newest good snapshot of 
 sentinel db truncate --all     # clear tickets + snapshots (asks first, saves a backup)
 ```
 
-`prune` never removes the newest `good` snapshot of an app, however old, because a rollback needs it. `truncate` leaves `users`, `subscribers` and `settings` alone unless `--everything` is given. Clearing tickets also clears `actions` and `events`, which belong to them. `prune --days N` also removes `actions` and `events` older than N days.
+`prune` never removes the newest `good` snapshot of an app, however old, because a rollback needs it. Clearing tickets also clears `actions`, `events`, `corrections` and `outbox`, which belong to them. `prune --days N` also removes `actions`, `events` and `corrections` older than N days.

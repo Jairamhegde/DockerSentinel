@@ -1,3 +1,5 @@
+
+import isolate  # noqa: F401  (must come first: temporary database)
 """Tests for kept (archived) containers: naming rules, the archive module, and the watchers ignoring them."""
 
 import unittest

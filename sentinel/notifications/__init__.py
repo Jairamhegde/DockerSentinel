@@ -1,1 +1,1 @@
-"""Tells people about alerts: Telegram, email and webhook, plus the Telegram bot."""
+"""Tells people about alerts: desktop pop-ups and a webhook."""

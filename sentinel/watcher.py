@@ -29,7 +29,7 @@ import docker
 from sentinel import config
 from sentinel.diagnosis import changes, rules
 from sentinel.monitoring import collector, memory, naming, tracker
-from sentinel.notifications import bot
+from sentinel.notifications import desktop
 from sentinel.notifications.notifier import Notifier
 from sentinel.recovery import engine as recovery
 from sentinel.storage import store
@@ -107,7 +107,7 @@ class Watcher:
 
     def say(self, text):
         """
-        The printer given to the notifier, the bot and the recovery manager:
+        The printer given to the notifier and the recovery manager:
         shows the text in the terminal AND writes it to the activity log.
         A leading "[recovery]" style tag becomes the source of the log line.
         """
@@ -170,15 +170,13 @@ class Watcher:
                 self.recover = bool(recover)
                 self.stop_event = threading.Event()
                 self.components = {}
-                self.notifier = Notifier(printer=self.say)
+                self.notifier = Notifier(printer=self.say, desktop=desktop.Desktop())
                 self.recovery = recovery.RecoveryManager(self.notifier, self.say, enabled=self.recover)
                 self.recovery.start()
 
                 self.launch("events", self.run_events)
                 self.launch("scanner", self.run_scanner)
                 self.launch("memory", self.run_memory)
-                if self.notifier.enabled:
-                    self.launch("telegram", self.run_bot)
                 if store.retention_days() > 0:
                     self.launch("cleanup", self.run_cleanup)
             except Exception as error:
@@ -213,8 +211,6 @@ class Watcher:
 
         deadline = time.monotonic() + timeout
         for name, thread in threads.items():
-            if name == "telegram":
-                continue    # waits on a 25 s Telegram request; it ends on its own
             thread.join(max(0.0, deadline - time.monotonic()))
 
         if notifier is not None:
@@ -326,17 +322,6 @@ class Watcher:
         Thread body: watch the memory of running containers for leaks.
         """
         memory.watch_memory(self.guard("memory", self.on_leak), stop)
-
-    def run_bot(self, stop):
-        """
-        Thread body: answer Telegram messages (people registering, /mute ...).
-        """
-        def list_containers():
-            """Names of all containers, for the bot's /containers command."""
-            return [container.name for container in self.docker_factory().containers.list(all=True)]
-
-        telegram_bot = bot.Bot(printer=self.say, notifier=self.notifier, list_containers=list_containers, stop=stop)
-        telegram_bot.run()
 
     def run_cleanup(self, stop):
         """

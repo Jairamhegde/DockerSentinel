@@ -1,4 +1,6 @@
 """
+
+import isolate  # noqa: F401  (must come first: temporary database)
 Tests for the start-command repair. No Docker, no Ansible, no network.
 """
 

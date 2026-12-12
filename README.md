@@ -3,7 +3,7 @@
 [![unit test](https://github.com/Jairamhegde/DockerSentinel/actions/workflows/tests.yml/badge.svg)](https://github.com/Jairamhegde/DockerSentinel/actions/workflows/tests.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-A lightweight tool that runs on your own machine and watches your Docker containers. When one fails, it tells you **what went wrong** and **what changed since it last worked**, recovers it with **Ansible**, and alerts you on **Telegram**.
+A lightweight tool that runs on your own machine and watches your Docker containers. When one fails, it tells you **what went wrong** and **what changed since it last worked**, recovers it with **Ansible**, and alerts you with a **desktop pop-up** and, if you want, a **webhook**.
 
 > **Status: alpha.** Tested on Linux (Fedora). By default `sentinel watch` **changes containers** to recover them; use `--no-recover` to only diagnose and notify.
 
@@ -19,13 +19,14 @@ sentinel gui                      # opens the interface in your browser
 1. Run `sentinel gui` and keep that terminal open. It opens your browser with a private link (only your computer can reach it). Always use that link: the plain address does not work.
 2. On the **Home** page choose **Monitor only** (diagnose and alert, never change a container) or **Monitor + recover** (also fixes safe failures), and click **Start**.
 3. Click any container to see what went wrong, what changed since it last worked, and the recovery report.
-4. Before deploying a new image, open **Pre-deploy check** and test it.
+4. If Sentinel fixed a broken start command, **Source fixes** shows the line in your Dockerfile to change, and can change and rebuild it for you.
+5. Before deploying a new image, open **Pre-deploy check** and test it.
 
 No `.env` file and no virtual environment are needed for this. Monitoring stops when you close the `sentinel gui` terminal.
 
 **Just want to see it work?** Run `sentinel demo`. It uses a fake app and takes about 10 seconds.
 
-**Want alerts on Telegram or email?** Optional: copy [`.env.example`](.env.example) to `.env`, fill in the bot token and mailbox once, then each person adds their own address in **Settings**. Details in [Alerts from the interface](#alerts-from-the-interface).
+**Alerts:** desktop pop-ups work on Linux with no setup. To also send alerts to Slack, Discord or your own service, paste a webhook address in **Settings**.
 
 **Want automatic recovery?** Also install Ansible: `sudo apt install ansible` (or `sudo dnf install ansible`), then `ansible-galaxy collection install community.docker`.
 
@@ -46,7 +47,7 @@ Docker only says `Exited (1) 3 seconds ago`. Sentinel answers the real question:
 1. **Detects** failures: crashes, out-of-memory kills, failed starts, unhealthy checks, crash loops, memory leaks.
 2. **Diagnoses** them: explains how it failed and ranks what changed (env vars, ports, mounts, command, Dockerfile steps) since the last good run.
 3. **Recovers** (Ansible): restart, raise the memory limit, pull the image again, roll back to the last good image, or put back a start command that worked before (tested on a copy first; a spelling guess is only reported). Cases that need a human are only reported.
-4. **Notifies** registered users on Telegram; each user picks alert types and containers, and can mute.
+4. **Notifies** you: a desktop pop-up (Linux) and an optional webhook, queued so nothing is lost in a restart.
 
 ## Install
 
@@ -84,36 +85,38 @@ sentinel gui                   # graphical interface in your browser (no termina
 
 ### Graphical interface
 
-`sentinel gui` starts a small local web page and opens it in your browser (it prints a private link; only your computer can reach it). From there you can start or stop monitoring (monitor only or automatic recovery), see every container and its problems and fixes, read a full recovery report for each problem, test a new image before deploying it, set up alerts (Telegram, email, webhook), and back up or clean the database. Monitoring keeps running while the page is closed, as long as the `sentinel gui` window is open. More: [docs/GUI.md](docs/GUI.md).
+`sentinel gui` starts a small local web page and opens it in your browser (it prints a private link; only your computer can reach it). From there you can start or stop monitoring (monitor only or automatic recovery), see every container and its problems and fixes, read a full recovery report for each problem, fix a broken start command in your source, test a new image before deploying it, set up alerts (desktop, webhook), and back up or clean the database. Monitoring keeps running while the page is closed, as long as the `sentinel gui` window is open. More: [docs/GUI.md](docs/GUI.md).
 
 | Command | Purpose |
 |---|---|
-| `sentinel users add +91... --name N [--admin]` / `list` / `remove <phone>` | Manage who may receive Telegram alerts |
-| `sentinel notify-test` | Check the Telegram setup and send a test message |
-| `sentinel web` | Local sign-up page (http://localhost:8080) |
+| `sentinel notify-test` | Send a test pop-up and a test webhook message |
 | `sentinel gui [--start] [--no-recover] [--port N] [--no-browser]` | The graphical interface |
 | `sentinel try-image IMAGE --container NAME [--replace]` | Test a new image next to the running container before using it ([details](sentinel/WHAT_IT_HANDLES.md)) |
 | `sentinel db check` / `backup` / `prune --days N` / `truncate --all` | Look after the database ([docs/database.md](docs/database.md)) |
 
 Tickets are stored in `~/.docker-sentinel/sentinel.db` (Windows: `%LOCALAPPDATA%\\DockerSentinel`) and kept until you remove them.
 
-### Telegram alerts (optional)
+### Alerts
 
-1. Create a bot with **@BotFather** and `export SENTINEL_TELEGRAM_TOKEN="123456:ABC..."`.
-2. Allow numbers: `sentinel users add +91 98765 43210 --name Jairam --admin`.
-3. Run `sentinel watch`. Each user opens the printed bot link, presses **Start**, shares their phone number, then uses `/alerts`, `/containers`, `/mute 2h`.
+- **Desktop pop-ups** (Linux, needs `notify-send`): on by default. Turn them off in **Settings** or with `SENTINEL_DESKTOP=0`.
+- **Webhook:** set the address in **Settings** or with `WEBHOOK_URL`. Alerts are saved in the database first, retried for up to 24 hours when the receiver is unreachable, and each carries an `id` (delivery is at least once).
 
-Without a token, alerts are printed in the terminal only.
+Upgrading from 0.5: desktop pop-ups and the webhook are now the only alert channels. The `sentinel users` and `sentinel web` commands were removed, and saved alert recipients are deleted from the database.
 
-### Alerts from the interface
+### Fixing a broken start command
 
-The accounts that **send** alerts (the Telegram bot token and the mailbox) are set up once by whoever runs DockerSentinel: copy [`.env.example`](.env.example) to `.env` and fill it in (`.env` is ignored by git). After that, a person only opens **Settings** in `sentinel gui` and types where they want alerts: an email address, a phone number for Telegram, and/or a webhook address. See [docs/GUI.md](docs/GUI.md).
+When a start command cannot run (a spelling mistake or a wrong file name), Sentinel tries a fix on a throwaway copy of the container first:
+
+- **The command from the last good run** is applied automatically if the copy works.
+- **A guess** from a similar name (`slep` → `sleep`, `ap.py` → `app.py`) is only reported.
+
+The **Source fixes** page then shows the wrong line in your Dockerfile or compose file. **Apply and rebuild** changes that line, builds a new image, tests it and replaces the container, keeping a backup of the file and the old container.
 
 **What it handles:** which failures it fixes by itself and which it only reports: [sentinel/WHAT_IT_HANDLES.md](sentinel/WHAT_IT_HANDLES.md).
 
 ## Tech stack
 
-Python 3.9+ (standard library plus the `docker` SDK) · Docker Engine API · Ansible (`community.docker`) · SQLite · Telegram Bot API · pytest and GitHub Actions for tests and releases.
+Python 3.9+ (standard library plus the `docker` SDK) · Docker Engine API · Ansible (`community.docker`) · SQLite · pytest and GitHub Actions for tests and releases.
 
 ## Architecture
 
@@ -130,7 +133,7 @@ Python 3.9+ (standard library plus the `docker` SDK) · Docker Engine API · Ans
                                    │
                             automation.py ──► Ansible playbooks (restart / raise_memory / rollback / pull_retry)
                                    │
-                              notifier.py ──► Telegram        (bot.py, users.py, memory.py)
+                              notifier.py ──► desktop pop-up, webhook   (desktop.py, outbox.py)
 ```
 
 ```
@@ -138,12 +141,11 @@ sentinel/
   cli.py  envfile.py      the `sentinel` command, .env settings
   watcher.py  config.py   the start/stop-able monitoring engine, settings saved from the interface
   monitoring/             collector, tracker, memory
-  diagnosis/              rules, changes
-  recovery/               engine, automation, playbooks/
-  notifications/          notifier, mailer, webhook, bot
-  accounts/               users, subscribers
+  diagnosis/              rules, changes, redact
+  recovery/               engine, automation, repairs, sourcefix, preflight, archive, playbooks/
+  notifications/          notifier, desktop, webhook, outbox, alerts
   storage/                store (SQLite)
-  interface/              ticket, web, demo, api (+ static/: the built interface)
+  interface/              ticket, demo, api (+ static/: the built interface)
 frontend/                 source of the interface (React + Vite); see frontend/README.md
 ```
 

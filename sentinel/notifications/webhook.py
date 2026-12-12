@@ -1,7 +1,7 @@
 """
 Webhook alerts.
 
-Every alert that is sent on Telegram is also sent, as JSON, to one web
+Every alert is sent, as JSON, to one web
 address (a webhook). Slack, Mattermost and Discord ("/slack" at the end of
 the address) accept it as it is, and your own server can read it too.
 
@@ -109,7 +109,7 @@ def safe_target(url):
 
 def build_payload(kind, title, lines, container, text):
     """
-    The JSON message. "text" is the same text Telegram gets.
+    The JSON message. "text" is the same text the terminal shows.
     """
     clean_lines = [str(line) for line in (lines or []) if line][:MAX_LINES]
 

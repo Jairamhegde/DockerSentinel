@@ -1,4 +1,6 @@
 """
+
+import isolate  # noqa: F401  (must come first: temporary database)
 Tests for the recovery decision, the memory-leak check and the Ansible
 variables. Pure logic only: no Docker, no Ansible, no network needed.
 
@@ -207,7 +209,6 @@ class NotifierTests(unittest.TestCase):
         self.assertEqual(text.count("\n"), 2)
 
     def test_not_configured_does_not_send(self):
-        os.environ.pop("SENTINEL_TELEGRAM_TOKEN", None)
         printed = []
         notifier.Notifier(printer=printed.append).notify("failed", "web crashed", ["Cause: x"])
         self.assertEqual(len(printed), 1)
@@ -398,7 +399,6 @@ class AlertFilterTests(unittest.TestCase):
         self.addCleanup(patcher.stop)
         os.environ.pop("SENTINEL_ALERT_KINDS", None)
         os.environ.pop("WEBHOOK_URL", None)
-        os.environ.pop("SENTINEL_TELEGRAM_TOKEN", None)
 
     def test_alert_enabled(self):
         self.assertTrue(notifier.alert_enabled("failed"))
@@ -411,11 +411,10 @@ class AlertFilterTests(unittest.TestCase):
     def test_system_messages_are_never_switched_off(self):
         os.environ["SENTINEL_ALERT_KINDS"] = "none"
         self.assertTrue(notifier.alert_enabled("info"))
-        self.assertTrue(notifier.alert_enabled("admin"))
 
     def send(self, kind):
         shown = []
-        sender = notifier.Notifier(printer=shown.append, find_recipients=lambda *a: [], find_subscribers=lambda: [])
+        sender = notifier.Notifier(printer=shown.append)
         try:
             sender.notify(kind, "web crashed", ["Cause: x"], container="web")
         finally:
