@@ -302,6 +302,12 @@ def decide(trigger, evidence, differences, container, good_image_id, tried):
     return plan("restart", reason)
 
 
+def worked_since(evidence, moment):
+    """True when a run of this app that started after `moment` worked."""
+    good, _ = tracker.load_runs(evidence)
+    return good is not None and datetime.fromisoformat(good["taken_at"]) > moment
+
+
 class Incident:
     """
     One container that failed, and what Sentinel did about it.
@@ -422,6 +428,10 @@ class RecoveryManager:
         now = datetime.now()
         name = evidence["name"]
         incident = self.get_incident(name, now)
+        if incident.gave_up_at is not None and worked_since(evidence, incident.gave_up_at):
+            # A good run since then: this is a new problem, not the one already reported.
+            with self.lock:
+                incident = self.incidents[name] = Incident(name)
 
         failed_again = len(incident.tried) > 0 or incident.recovered_at is not None
         incident.last_failure = now

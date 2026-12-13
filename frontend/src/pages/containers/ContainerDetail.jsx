@@ -2,6 +2,7 @@
 
 import { get } from '../../api.js'
 import { Lamp } from '../../components.jsx'
+import QuickFix from '../../QuickFix.jsx'
 import { actionLabel, parseChange, plainText, resultLabel, splitFindings } from '../../format.js'
 import { usePolling } from '../../hooks.js'
 import { isUp } from './ContainerList.jsx'
@@ -72,6 +73,7 @@ export default function ContainerDetail({ row, onBack }) {
               <Lamp tone={recovery.tone}>{recovery.label}</Lamp>
             </div>
             <p>{recovery.text}</p>
+            {ticket ? <QuickFix ticket={ticket} /> : null}
             {ticket ? <a href={'#/reports/' + ticket.id} style={{ fontWeight: 600 }}>Open the full recovery report</a> : null}
           </div>
         </div>

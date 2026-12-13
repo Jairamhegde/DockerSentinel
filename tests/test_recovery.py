@@ -257,6 +257,30 @@ class CrashThresholdTests(unittest.TestCase):
 
 
 
+class QuietPeriodTests(unittest.TestCase):
+    """After giving up Sentinel stays quiet - until the app has worked again."""
+
+    def failures_reported(self, good_run_after_giving_up):
+        manager = recovery.RecoveryManager(mock.Mock(), printer=lambda *_: None)
+        manager.record = lambda *args: None
+        manager.read_container = lambda *_: None      # makes every handled failure give up
+        ev = {"name": "web", "id": "abc", "exit_code": 1, "logs": "", "error": ""}
+        with mock.patch.object(recovery.tracker, "load_runs", return_value=(None, None)):
+            manager.handle("crashed", ev, [])
+        good = None
+        if good_run_after_giving_up:
+            good = {"taken_at": (datetime.now() + timedelta(minutes=1)).isoformat()}
+        with mock.patch.object(recovery.tracker, "load_runs", return_value=(good, None)):
+            manager.handle("crashed", ev, [])
+        return manager.notifier.notify.call_count
+
+    def test_a_repeat_failure_stays_quiet(self):
+        self.assertEqual(self.failures_reported(False), 1)
+
+    def test_a_failure_after_a_good_run_is_reported_again(self):
+        self.assertEqual(self.failures_reported(True), 2)
+
+
 class PullRetryDecisionTests(unittest.TestCase):
     """The retry_pull action: temporary image download failures."""
 

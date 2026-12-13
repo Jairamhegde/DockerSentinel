@@ -3,8 +3,8 @@
 import { useState } from 'react'
 import { get } from '../api.js'
 import { LoadError, Loading, Notice } from '../components.jsx'
-import { containerTone } from '../format.js'
-import { usePolling } from '../hooks.js'
+import { containerTone, currentProblem } from '../format.js'
+import { LIVE_MS, usePolling } from '../hooks.js'
 import ContainerDetail from './containers/ContainerDetail.jsx'
 import ContainerList from './containers/ContainerList.jsx'
 import ModeCards from './containers/ModeCards.jsx'
@@ -13,9 +13,9 @@ import Quarantined from './containers/Quarantined.jsx'
 
 /** The containers joined with their newest problem and newest recovery action. */
 function useRows() {
-  const containers = usePolling(() => get('/api/containers'), 5000)
-  const tickets = usePolling(() => get('/api/tickets?limit=100'), 5000)
-  const actions = usePolling(() => get('/api/actions?limit=100'), 5000)
+  const containers = usePolling(() => get('/api/containers'), LIVE_MS)
+  const tickets = usePolling(() => get('/api/tickets?limit=100'), LIVE_MS)
+  const actions = usePolling(() => get('/api/actions?limit=100'), LIVE_MS)
 
   const list = containers.data ? containers.data.containers : []
   const allTickets = tickets.data ? tickets.data.tickets : []
@@ -23,8 +23,8 @@ function useRows() {
   const now = Date.now()
 
   const rows = list.filter((item) => !item.archived).map((item) => {
-    const ticket = allTickets.find((entry) => entry.container_name === item.name) || null
-    const step = allActions.find((entry) => entry.container === item.name) || null
+    const newest = allTickets.find((entry) => entry.container_name === item.name) || null
+    const { ticket, step } = currentProblem(item, newest, allActions)
     return { ...item, ticket, step, look: containerTone(item, ticket, step, now) }
   })
   return { containers, rows, kept: list.filter((item) => item.archived) }

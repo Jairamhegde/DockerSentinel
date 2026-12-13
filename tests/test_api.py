@@ -202,6 +202,24 @@ class MonitoringTests(ApiTestCase):
         self.assertEqual(payload["containers"][0]["name"], "web")
 
 
+class CorrectionListTests(ApiTestCase):
+    def listed(self, last_good, applied=0):
+        command = {"command": ["eccho"], "entrypoint": None}
+        store.save_correction("web", "img", command, command, "why")
+        store.update_correction("web", applied=applied)
+        rows = [{"name": "web", "state": "exited", "last_good": last_good}]
+        with mock.patch.object(FakeWatcher, "list_containers", return_value=(True, "", rows)):
+            return len(self.request("GET", "/api/corrections")[2]["corrections"])
+
+    def test_a_suggestion_disappears_after_a_later_good_run(self):
+        self.assertEqual(self.listed(None), 1)
+        self.assertEqual(self.listed("2000-01-01T00:00:00"), 1)
+        self.assertEqual(self.listed("2999-01-01T00:00:00"), 0)
+
+    def test_an_applied_correction_stays(self):
+        self.assertEqual(self.listed("2999-01-01T00:00:00", applied=1), 1)
+
+
 class HistoryTests(ApiTestCase):
     def save_ticket(self):
         evidence = {"id": "c1", "name": "web", "image": "img", "exit_code": 1, "oom_killed": False,

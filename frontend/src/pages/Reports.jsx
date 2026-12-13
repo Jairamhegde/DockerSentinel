@@ -1,9 +1,10 @@
 // Recovery reports: every diagnosed problem (a list), and one report in full (your "recovery report" screen).
 
 import { get } from '../api.js'
+import QuickFix from '../QuickFix.jsx'
 import { Card, CopyLine, Empty, Lamp, Loading, LoadError } from '../components.jsx'
 import { archivedOwner, formatTime, parseChange, plainText, resultLabel, resultTone, sentence, shorten, splitFindings, stepTitle } from '../format.js'
-import { usePolling } from '../hooks.js'
+import { LIVE_MS, usePolling } from '../hooks.js'
 
 /** The actions Sentinel took for one ticket: those for the same container after it was detected. */
 function stepsFor(ticket, actions) {
@@ -14,8 +15,8 @@ function stepsFor(ticket, actions) {
 
 /** The list of reports and the history of every recovery action. */
 function ReportList() {
-  const tickets = usePolling(() => get('/api/tickets?limit=200'), 5000)
-  const actions = usePolling(() => get('/api/actions?limit=200'), 5000)
+  const tickets = usePolling(() => get('/api/tickets?limit=200'), LIVE_MS)
+  const actions = usePolling(() => get('/api/actions?limit=200'), LIVE_MS)
   const rows = tickets.data ? tickets.data.tickets : []
   const steps = actions.data ? actions.data.actions : []
 
@@ -86,8 +87,8 @@ function ReportList() {
 /** One report in full. */
 function Report({ id }) {
   const detail = usePolling(() => get('/api/tickets/' + id), 0, [id])
-  const actions = usePolling(() => get('/api/actions?limit=200'), 5000)
-  const containers = usePolling(() => get('/api/containers'), 8000)
+  const actions = usePolling(() => get('/api/actions?limit=200'), LIVE_MS)
+  const containers = usePolling(() => get('/api/containers'), LIVE_MS)
 
   if (detail.error && !detail.data) {
     return (
@@ -167,6 +168,7 @@ function Report({ id }) {
               {item.command ? <div style={{ marginTop: 10 }}><CopyLine text={item.command} /></div> : null}
             </div>
           ))}
+          <QuickFix ticket={ticket} />
         </section>
 
         <section>

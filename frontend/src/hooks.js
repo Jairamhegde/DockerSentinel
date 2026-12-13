@@ -2,6 +2,9 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 
+/** How often pages that show activity ask for news, so it appears within about a second. */
+export const LIVE_MS = 1000
+
 /**
  * Load data now and then again every `intervalMs` while the browser tab is visible.
  * Never runs two requests at once, ignores answers that arrive after the page

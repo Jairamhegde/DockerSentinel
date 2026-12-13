@@ -385,7 +385,15 @@ class ApiServer:
     def get_corrections(self, query, body):
         """GET /api/corrections: start commands Sentinel corrected or has a tested suggestion for."""
         containers = self.watcher.list_containers()[2]
-        return 200, {"corrections": [self.correction_view(item, containers) for item in store.load_corrections()]}
+        last_good = {row["name"]: row.get("last_good") for row in containers}
+        current = []
+        for item in store.load_corrections():
+            # A suggestion nobody applied is out of date once the app has run fine after it.
+            name = item["container"]
+            good = last_good.get(name) or (store.last_good_snapshot("name:" + name) or {}).get("taken_at")
+            if item["applied"] or not good or good <= item["at"]:
+                current.append(self.correction_view(item, containers))
+        return 200, {"corrections": current}
 
     def get_correction(self, query, body, correction_id):
         """GET /api/corrections/<id>: the correction plus the source files and the change they need."""

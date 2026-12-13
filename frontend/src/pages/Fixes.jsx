@@ -3,7 +3,7 @@
 import { useState } from 'react'
 import { get, post } from '../api.js'
 import { ActionButton, Card, CopyLine, Empty, Field, Lamp, LoadError, Loading, Notice } from '../components.jsx'
-import { useAction, usePolling } from '../hooks.js'
+import { LIVE_MS, useAction, usePolling } from '../hooks.js'
 
 /** The word and colour that say where a correction stands. */
 function outcome(item) {
@@ -69,7 +69,7 @@ function SourceFile({ item, file, reload }) {
 
 /** One correction with its containers and source. */
 function Detail({ id }) {
-  const poll = usePolling(() => get('/api/corrections/' + id), 3000, [id])
+  const poll = usePolling(() => get('/api/corrections/' + id), 3000, LIVE_MS[id])
   const [folder, setFolder] = useState(null)
   const saver = useAction()
   const item = poll.data ? poll.data.correction : null
@@ -118,7 +118,7 @@ function Detail({ id }) {
 
 /** Every correction. */
 function List() {
-  const poll = usePolling(() => get('/api/corrections'), 5000)
+  const poll = usePolling(() => get('/api/corrections'), LIVE_MS)
   if (!poll.data) return poll.error ? <LoadError error={poll.error} /> : <Loading />
 
   const items = poll.data.corrections

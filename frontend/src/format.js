@@ -96,6 +96,30 @@ export function resultTone(code) {
   return 'idle'
 }
 
+// -- which problem a container has now ----------------------------------------
+
+/**
+ * Pick what the Containers page should show for one container: { ticket, step }.
+ *   ticket    the newest problem saved for it (or null)
+ *   actions   recovery actions, newest first
+ * An action only counts when it was recorded for this problem (not before it).
+ * A problem is over, and both are null, once a later run worked without Sentinel's help.
+ */
+export function currentProblem(container, ticket, actions) {
+  const step = actions.find((entry) => entry.container === container.name && (!ticket || entry.at >= ticket.detected_at)) || null
+  const repaired = step && (step.result === 'ok' || step.result === 'recovered')
+  if (ticket && !repaired && container.last_good && container.last_good > ticket.detected_at) {
+    return { ticket: null, step: null }
+  }
+  return { ticket, step }
+}
+
+/** The tested correction that belongs to this problem (saved when or after it was found), or null. */
+export function correctionFor(ticket, corrections) {
+  if (!ticket) return null
+  return corrections.find((item) => item.container === ticket.container_name && item.at >= ticket.detected_at) || null
+}
+
 // -- how a container looks on the Containers page -----------------------------
 
 const RECOVERY_WINDOW_SECONDS = 120

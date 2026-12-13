@@ -2,8 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   formatBytes, formatTime, formatClock, shorten, shortId, sentence, actionLabel, resultLabel, resultTone,
-  stepTitle, plainText, containerTone, parseChange, splitFindings, archivedOwner, ALERT_KINDS, kindsFromSetting, settingFromKinds, checkCommand,
-} from './format.js'
+  stepTitle, plainText, containerTone, parseChange, splitFindings, archivedOwner, ALERT_KINDS, kindsFromSetting, settingFromKinds, checkCommand, currentProblem, correctionFor } from './format.js'
 import { parseTokenFromHash, captureToken, hashWithoutToken } from './token.js'
 
 test('formatBytes', () => {
@@ -201,4 +200,27 @@ test('captureToken keeps the requested page in the address', () => {
   const win = fakeWindow('#/settings&token=secret')
   assert.equal(captureToken(win), 'secret')
   assert.equal(win.calls[0][2], '/#/settings')
+})
+
+test('currentProblem keeps old actions and solved problems off a container', () => {
+  const box = { name: 'web', last_good: '2026-01-01T10:00:00' }
+  const ticket = { detected_at: '2026-01-01T10:05:00' }
+  const old = { container: 'web', result: 'gave_up', at: '2026-01-01T09:00:00' }
+  const now = { container: 'web', result: 'gave_up', at: '2026-01-01T10:05:01' }
+  assert.deepEqual(currentProblem(box, ticket, [old]), { ticket, step: null })
+  assert.deepEqual(currentProblem(box, ticket, [now, old]), { ticket, step: now })
+
+  const later = { name: 'web', last_good: '2026-01-01T10:10:00' }
+  assert.deepEqual(currentProblem(later, ticket, [now]), { ticket: null, step: null })
+  const fixed = { ...now, result: 'recovered' }
+  assert.deepEqual(currentProblem(later, ticket, [fixed]), { ticket, step: fixed })
+})
+
+test('correctionFor only offers a correction made for this problem', () => {
+  const ticket = { container_name: 'web', detected_at: '2026-01-01T10:00:00' }
+  const old = { id: 1, container: 'web', at: '2026-01-01T09:00:00' }
+  const now = { id: 2, container: 'web', at: '2026-01-01T10:00:01' }
+  assert.equal(correctionFor(ticket, [old]), null)
+  assert.equal(correctionFor(ticket, [now]), now)
+  assert.equal(correctionFor(null, [now]), null)
 })

@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react'
 import { get, hasToken, initToken } from './api.js'
-import { usePolling } from './hooks.js'
+import { LIVE_MS, usePolling } from './hooks.js'
 import Containers from './pages/Containers.jsx'
 import Reports from './pages/Reports.jsx'
 import Check from './pages/Check.jsx'
@@ -52,7 +52,7 @@ function AccessNeeded() {
 /** The whole application. */
 export default function App() {
   const [route, setRoute] = useState(() => parseRoute(window.location.hash))
-  const status = usePolling(() => get('/api/status'), 3000)
+  const status = usePolling(() => get('/api/status'), LIVE_MS)
 
   useEffect(() => {
     const onChange = () => {
