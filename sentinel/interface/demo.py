@@ -1,15 +1,6 @@
 """
-Demo.
-
-`sentinel demo` shows what Sentinel does in about 10 seconds, with
-nothing to set up:
-
-  1. runs a tiny fake app that needs an API_KEY setting - it works
-  2. runs it again WITHOUT API_KEY - it crashes
-  3. prints Sentinel's ticket, which points to the missing API_KEY
-
-The fake app is just a one-line shell script inside the small "alpine"
-image. The demo container is removed at the end.
+`sentinel demo`: a tiny fake app that needs API_KEY runs fine, then runs again WITHOUT it and crashes, and
+Sentinel's ticket points to the missing variable (about 10 seconds, uses the small alpine image; cleaned up after).
 """
 
 import time

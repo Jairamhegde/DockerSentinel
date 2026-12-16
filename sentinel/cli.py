@@ -1,30 +1,16 @@
 """
-Command line interface.
-
-    sentinel check         check all containers right now and print problems
-    sentinel watch         keep running: detect, save and print new problems,
-                           recover containers with Ansible, send alerts
-    sentinel watch --no-recover   the same, but never change containers
-    sentinel history       show problems saved earlier
-    sentinel demo          see what Sentinel does, with a fake app (about 10 seconds)
-    sentinel notify-test   send a test pop-up and a test webhook message
-    sentinel gui           open the graphical interface in your browser
-    sentinel try-image IMAGE [--container NAME] [--replace]
-                           test a new image next to the running container first
-    sentinel db check | backup [file] | prune --days N | truncate --all
-                           look after the database (health, old data, copy)
-
-This file connects the collector (Docker), the rules (diagnosis), the
-store (SQLite), the ticket printer, the recovery manager (Ansible) and
-the notifier together.
+Command line interface: the `sentinel` command and its sub-commands (see the README).
+It connects the collector, rules, store, ticket printer, recovery manager and notifier.
 """
 
 import argparse
 import os
+import subprocess
 import sys
 import threading
 import time
 import webbrowser
+from collections import deque
 from datetime import datetime
 
 import docker
@@ -154,7 +140,7 @@ def run_watch(recover):
 
     try:
         while True:
-            time.sleep(1)       # the work happens in the Watcher's threads
+            time.sleep(1)
     finally:
         watcher.stop()
 
@@ -218,9 +204,7 @@ def run_truncate(arguments):
 
 def run_gui(arguments):
     """
-    "sentinel gui": start the interface (a local web page) and open it in the
-    browser. Monitoring is NOT started automatically unless --start is given,
-    so the user chooses the mode (monitor only or automatic recovery) in the page.
+    "sentinel gui": open the interface in the browser. Monitoring starts only with --start.
     Runs until Ctrl+C.
     """
     from sentinel.interface import api
@@ -257,12 +241,9 @@ def run_gui(arguments):
 
 def run_try_image(arguments):
     """
-    "sentinel try-image IMAGE": start the new image as a separate test copy, watch
-    it for a while, and say whether it is safe to use. With --replace, the running
-    container is replaced only if the test passes (the old one is kept).
-
-    Exit code: 0 = the test passed, 1 = the image failed the test, 2 = the test
-    could not be run (Docker not reachable, image missing, bad options).
+    "sentinel try-image IMAGE": test the image in a separate copy; with --replace the container is
+    replaced only if the test passes (the old one is kept).
+    Exit code: 0 passed, 1 failed the test, 2 could not be tested.
     """
     from sentinel.recovery import preflight
 
@@ -341,6 +322,147 @@ def run_try_image(arguments):
     sys.exit(0 if ok else 1)
 
 
+def ask_to_choose(results, folder, ask=input):
+    """
+    For every missing image that has suggestions, asks which one to use and changes the
+    line (a backup is kept). Nothing is changed unless a number is typed. Returns how many
+    lines were changed.
+    """
+    from sentinel.recovery import sourcecheck, sourcefix
+
+    changed = 0
+    for item in sourcecheck.missing_images(results):
+        candidates = item["candidates"]
+        if not candidates:
+            continue
+        try:
+            answer = ask("Use which image instead of " + item["image"] + "? Type 1-" + str(len(candidates)) +
+                         ", or press Enter to leave it: ").strip()
+        except EOFError:
+            return changed
+        if not answer.isdigit() or not 1 <= int(answer) <= len(candidates):
+            continue
+        try:
+            backups = sourcecheck.apply_choice(folder, item, candidates[int(answer) - 1]["image"])
+        except sourcefix.SourceError as error:
+            print("Not changed: " + str(error))
+            continue
+        changed += len(backups)
+        print("Changed " + str(len(backups)) + " line(s) to " + candidates[int(answer) - 1]["image"] +
+              ". Backup: " + ", ".join(backups))
+    return changed
+
+
+def check_source_folder(folder_text, test):
+    """
+    Finds and checks the image names in a project folder. Returns (folder, results), or
+    exits with code 2 when the folder or Docker cannot be used.
+    """
+    from sentinel.recovery import sourcecheck, sourcefix
+
+    try:
+        folder = sourcefix.check_folder(os.path.abspath(os.path.expanduser(folder_text)))
+    except sourcefix.SourceError as error:
+        print(str(error))
+        sys.exit(2)
+
+    references = sourcecheck.find_images(folder)
+    if not references:
+        return folder, []
+
+    client = connect_to_docker()
+    print("Checking " + str(len(references)) + " image name(s) in " + folder + ". The registry is asked, "
+          "nothing is downloaded" + (" until a similar image is found and tested (it is pulled and started in a sandbox)"
+                                      if test else "") + ".")
+    return folder, sourcecheck.check_images(client, references, test=test, printer=print)
+
+
+def run_check_source(arguments):
+    """
+    "sentinel check-source [FOLDER]": check the FROM and image: lines and, in a terminal, offer the
+    nearest real images for a missing one. Exit code: 0 all exist, 1 one is missing, 2 could not check.
+    """
+    from sentinel.recovery import sourcecheck
+
+    folder, results = check_source_folder(arguments.folder, not arguments.no_test)
+    if not results:
+        print("No image names to check (only FROM and image: lines are read).")
+        return
+
+    lines = sourcecheck.describe(results)
+    print("\n".join(lines) if lines else "Every image name exists.")
+    missing = sourcecheck.missing_images(results)
+    if missing and sys.stdin.isatty():
+        print()
+        ask_to_choose(results, folder)
+    if any(item["status"] == "unknown" for item in results) and not missing:
+        sys.exit(2)
+    sys.exit(1 if missing else 0)
+
+
+def stream_docker_build(arguments):
+    """
+    Runs `docker build ...`, shows its output as it comes and returns (exit code, the last
+    lines of the output). Exits with 2 when the docker command is not installed.
+    """
+    try:
+        process = subprocess.Popen(["docker", "build"] + arguments, stdout=subprocess.PIPE,
+                                   stderr=subprocess.STDOUT, text=True, errors="replace")
+    except OSError as error:
+        print("Could not run docker: " + str(error))
+        sys.exit(2)
+
+    tail = deque(maxlen=80)
+    for line in process.stdout:
+        sys.stdout.write(line)
+        tail.append(line)
+    process.wait()
+    return process.returncode, "".join(tail)
+
+
+def run_build(arguments):
+    """
+    "sentinel build [docker build options] FOLDER": runs `docker build`; if it fails because an image does
+    not exist, offers the nearest real images, edits the line you pick and builds again (at most 3 builds).
+    Other failures are left alone. Exit code: the one of the last build.
+    """
+    from sentinel.recovery import sourcecheck
+
+    arguments = list(arguments)
+    if arguments[:1] == ["--"]:
+        arguments = arguments[1:]
+    folder_text, dockerfile = sourcecheck.parse_build_arguments(arguments)
+
+    code = 0
+    for attempt in range(3):
+        code, tail = stream_docker_build(arguments)
+        if code == 0 or not sourcecheck.looks_like_missing_image(tail):
+            sys.exit(code)
+
+        print()
+        print("[sentinel] The build failed because an image could not be found. Checking your files ...")
+        if dockerfile and os.path.basename(dockerfile) != "Dockerfile":
+            print("[sentinel] This build uses '" + dockerfile + "'. Only a file named Dockerfile is checked, so "
+                  "look at the FROM line of that file yourself.")
+            sys.exit(code)
+
+        folder, results = check_source_folder(folder_text, True)
+        missing = sourcecheck.missing_images(results)
+        print("\n".join(sourcecheck.describe(results)))
+        if not missing:
+            print("[sentinel] Every image named in your files exists. Read the build error above.")
+            sys.exit(code)
+        if not sys.stdin.isatty():
+            sys.exit(code)
+
+        print()
+        if ask_to_choose(results, folder) == 0:
+            sys.exit(code)
+        print()
+        print("[sentinel] Building again ...")
+    sys.exit(code)
+
+
 def run_history(limit):
     history = store.load_history(limit)
 
@@ -386,7 +508,6 @@ def main():
     # Settings from a ".env" file in the current folder (for example
     # WEBHOOK_URL). A setting already set in the terminal is never replaced.
     envfile.load_default_files(os.path.dirname(store.get_db_path()))
-    # Settings saved in the interface (never override a real environment variable).
     config.apply()
 
     parser = argparse.ArgumentParser(
@@ -421,6 +542,15 @@ def main():
     try_parser.add_argument("--replace", action="store_true", help="if the test passes, replace --container with the image (the old container is kept)")
     try_parser.add_argument("--yes", action="store_true", help="with --replace: do not ask for confirmation")
 
+    source_parser = commands.add_parser("check-source", help="check the image names in your Dockerfile and compose file")
+    source_parser.add_argument("folder", nargs="?", default=".", help="the project folder (default: this folder)")
+    source_parser.add_argument("--no-test", action="store_true",
+                               help="do not pull and test the similar images that are found, only list them")
+
+    # "sentinel build" is handled before the parser runs (see main): its options belong to docker.
+    commands.add_parser("build", help="run 'docker build'; if an image does not exist, offer the nearest real ones "
+                                      "(options are passed to docker build)", add_help=False)
+
     db_parser = commands.add_parser("db", help="check, clean up or back up the database")
     db_commands = db_parser.add_subparsers(dest="db_command", required=True)
     db_commands.add_parser("check", help="show the schema version, size and integrity")
@@ -435,6 +565,14 @@ def main():
     backup_parser = db_commands.add_parser("backup", help="copy the database (safe while 'watch' runs)")
     backup_parser.add_argument("file", nargs="?", help="where to save it (default: next to the database)")
 
+    if sys.argv[1:2] == ["build"]:
+        try:
+            run_build(sys.argv[2:])
+        except KeyboardInterrupt:
+            print()
+            print("Stopped.")
+        return
+
     arguments = parser.parse_args()
 
     try:
@@ -448,6 +586,8 @@ def main():
             run_db(arguments)
         elif arguments.command == "try-image":
             run_try_image(arguments)
+        elif arguments.command == "check-source":
+            run_check_source(arguments)
         elif arguments.command == "gui":
             run_gui(arguments)
         elif arguments.command == "history":

@@ -1,14 +1,7 @@
 """
-Repairs.
-
-Proposes a fix for a start command that cannot run (a spelling mistake, a
-wrong file name). A proposal is never applied straight away: the recovery
-manager first starts a test copy of the container with it (preflight.py).
-
-  trusted=True   the command of the last good run: may be applied on its own
-  trusted=False  a spelling guess: reported to the user, never applied
-
-Pure logic: no Docker, no database.
+Proposes a fix for a start command that cannot run (spelling mistake, wrong file name). A proposal is never applied
+directly: a test copy runs it first. trusted=True is the last good command, trusted=False a spelling guess that is only
+reported. Pure logic: no Docker, no database.
 """
 
 import difflib
@@ -133,12 +126,9 @@ def file_proposals(command, entrypoint, text, workdir, list_files):
 
 def command_repairs(config, good, evidence, list_files):
     """
-    config      the Config section of `docker inspect` of the failed container
-    good        the settings of the last good run, or None
-    evidence    collected by collector.get_evidence()
-    list_files  directory -> names of the files in it, inside the container
-
-    Returns the proposals to try, best first. Empty when there is nothing sensible.
+    config: Config of `docker inspect` of the failed container; good: settings of the last good run or None; evidence:
+    from collector.get_evidence(); list_files: directory -> file names inside the container.
+    Returns the proposals to try, best first (empty when nothing sensible).
     """
     if not command_is_broken(config, evidence):
         return []

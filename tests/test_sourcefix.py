@@ -109,6 +109,143 @@ class ApplyTests(unittest.TestCase):
             sourcefix.read_file(self.folder, "../etc/passwd")
 
 
+COMPOSE = "services:\n  web:\n    image: nginxx:1.25   # the web server\n    ports:\n      - '80:80'\n"
+
+
+class PlanImageChangeTests(unittest.TestCase):
+
+    def test_compose_image_line_is_replaced_and_the_comment_kept(self):
+        changed, edits = sourcefix.plan_image_change(COMPOSE, False, "nginxx:1.25", "nginx:1.25")
+        self.assertIn("    image: nginx:1.25   # the web server\n", changed)
+        self.assertEqual(edits[0]["line"], 3)
+        self.assertEqual(changed.count("\n"), COMPOSE.count("\n"))
+
+    def test_quotes_are_kept(self):
+        changed, _ = sourcefix.plan_image_change('services:\n  a:\n    image: "nginxx"\n', False, "nginxx", "nginx")
+        self.assertIn('image: "nginx"', changed)
+
+    def test_dockerfile_from_line_with_platform_and_stage(self):
+        text = "FROM --platform=linux/amd64 nginxx:1.25 AS web\nCOPY . .\n"
+        changed, _ = sourcefix.plan_image_change(text, True, "nginxx:1.25", "nginx:1.25")
+        self.assertEqual(changed, "FROM --platform=linux/amd64 nginx:1.25 AS web\nCOPY . .\n")
+
+    def test_the_same_image_written_another_way_still_matches(self):
+        changed, _ = sourcefix.plan_image_change("FROM docker.io/library/nginxx\n", True, "nginxx:latest", "nginx")
+        self.assertEqual(changed, "FROM nginx\n")
+
+    def test_windows_line_endings_are_kept(self):
+        changed, _ = sourcefix.plan_image_change("FROM nginxx\r\nRUN x\r\n", True, "nginxx", "nginx")
+        self.assertEqual(changed, "FROM nginx\r\nRUN x\r\n")
+
+    def test_two_lines_with_the_image_are_left_alone(self):
+        text = "FROM nginxx AS a\nFROM nginxx\n"
+        with self.assertRaises(sourcefix.SourceError):
+            sourcefix.plan_image_change(text, True, "nginxx", "nginx")
+
+    def test_a_line_number_picks_one_of_two_lines(self):
+        text = "FROM nginxx AS a\nFROM nginxx\n"
+        changed, edits = sourcefix.plan_image_change(text, True, "nginxx", "nginx", only_line=2)
+        self.assertEqual(changed, "FROM nginxx AS a\nFROM nginx\n")
+        self.assertEqual(edits[0]["line"], 2)
+
+    def test_a_line_number_that_names_another_image_changes_nothing(self):
+        with self.assertRaises(sourcefix.SourceError):
+            sourcefix.plan_image_change("FROM alpine\nFROM nginxx\n", True, "nginxx", "nginx", only_line=1)
+
+    def test_an_image_from_a_variable_is_left_alone(self):
+        with self.assertRaises(sourcefix.SourceError):
+            sourcefix.plan_image_change("ARG BASE=nginxx\nFROM ${BASE}\n", True, "nginxx", "nginx")
+
+    def test_a_file_without_the_image_is_left_alone(self):
+        with self.assertRaises(sourcefix.SourceError):
+            sourcefix.plan_image_change("FROM alpine\n", True, "nginxx", "nginx")
+
+    def test_a_file_that_already_has_the_new_image_says_so(self):
+        with self.assertRaises(sourcefix.SourceError) as caught:
+            sourcefix.plan_image_change("FROM nginx\n", True, "nginxx", "nginx")
+        self.assertIn("already uses", str(caught.exception))
+
+
+class ApplyImageFixTests(unittest.TestCase):
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = os.path.join(folder.name, "project")
+        os.mkdir(self.folder)
+        env = mock.patch.dict(os.environ, {"SENTINEL_DB": os.path.join(folder.name, "t.db")})
+        env.start()
+        self.addCleanup(env.stop)
+        self.path = os.path.join(self.folder, "compose.yaml")
+        sourcefix.write_file(self.path, COMPOSE)
+        self.client = mock.Mock()
+        self.labels = {}
+        self.client.containers.get.side_effect = lambda name: mock.Mock(attrs={
+            "Name": "/web", "Image": "sha256:a", "HostConfig": {}, "Config": {"Image": "nginxx:1.25", "Labels": self.labels}})
+
+    def apply(self, passed=True, name="compose.yaml", expected=None):
+        with mock.patch.object(sourcefix.preflight, "run_candidate",
+                               return_value={"passed": passed, "reason": "r"}) as test, \
+                mock.patch.object(sourcefix.preflight, "replace_container", return_value=(True, "replaced")) as swap:
+            try:
+                return sourcefix.apply_image_fix(
+                    self.client, "web", "nginxx:1.25", "nginx:1.25", self.folder if name else "", name,
+                    expected or sourcefix.fingerprint(COMPOSE))
+            finally:
+                self.tested, self.swapped = test.called, swap.called
+
+    def content(self):
+        return sourcefix.read_file(self.folder, "compose.yaml")
+
+    def test_a_compose_project_gets_the_new_image_pulled_and_the_command_to_finish(self):
+        message = self.apply()
+
+        self.assertIn("image: nginx:1.25", self.content())
+        self.client.images.pull.assert_called_once_with("nginx:1.25")
+        self.assertIn("docker compose up -d", message)
+        self.assertFalse(self.swapped)
+        self.assertEqual(len(os.listdir(os.path.join(self.folder, "..", "backups"))), 1)
+
+    def test_a_pull_failure_changes_nothing(self):
+        self.client.images.pull.side_effect = RuntimeError("down")
+
+        with self.assertRaises(sourcefix.SourceError):
+            self.apply()
+        self.assertEqual(self.content(), COMPOSE)
+        self.assertFalse(os.path.exists(os.path.join(self.folder, "..", "backups")))
+
+    def test_a_file_that_changed_is_not_touched(self):
+        with self.assertRaises(sourcefix.SourceError):
+            self.apply(expected="stale")
+        self.assertEqual(self.content(), COMPOSE)
+        self.client.images.pull.assert_not_called()
+
+    def test_a_plain_container_is_tested_and_replaced(self):
+        message = self.apply(name="")
+
+        self.assertTrue(self.tested and self.swapped)
+        self.assertIn("replaced", message)
+        self.assertEqual(self.content(), COMPOSE)
+
+    def test_a_failed_test_puts_the_file_back_and_keeps_the_container(self):
+        # a Dockerfile is not compose-managed, so the test runs
+        sourcefix.write_file(os.path.join(self.folder, "Dockerfile"), "FROM nginxx:1.25\n")
+        with mock.patch.object(sourcefix.preflight, "run_candidate", return_value={"passed": False, "reason": "r"}), \
+                mock.patch.object(sourcefix.preflight, "replace_container") as swap:
+            with self.assertRaises(sourcefix.SourceError):
+                sourcefix.apply_image_fix(self.client, "web", "nginxx:1.25", "nginx:1.25", self.folder, "Dockerfile",
+                                          sourcefix.fingerprint("FROM nginxx:1.25\n"))
+        self.assertEqual(sourcefix.read_file(self.folder, "Dockerfile"), "FROM nginxx:1.25\n")
+        swap.assert_not_called()
+
+    def test_a_compose_container_without_a_file_gets_instructions_only(self):
+        self.labels["com.docker.compose.project"] = "p"
+        message = self.apply(name="")
+
+        self.assertIn("Change the image to nginx:1.25", message)
+        self.assertFalse(self.swapped)
+
+
 class CorrectionStoreTests(unittest.TestCase):
 
     def test_the_chosen_folder_survives_a_newer_correction(self):

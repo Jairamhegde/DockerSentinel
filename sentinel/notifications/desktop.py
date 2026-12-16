@@ -1,14 +1,7 @@
 """
-Desktop notifications (Linux).
-
-A pop-up on the screen of the person running Sentinel, through "notify-send"
-(part of libnotify, present on common Linux desktops). Nothing leaves the
-computer. On by default; SENTINEL_DESKTOP=0 (or the switch in Settings)
-turns it off.
-
-  - "needs you" alerts stay on screen until dismissed
-  - at most one "failed" pop-up per container per minute (crash loops)
-  - log text is passed as plain text, with password-like values hidden
+Desktop pop-ups on Linux through "notify-send"; nothing leaves the computer. On by default (SENTINEL_DESKTOP=0 turns
+it off). "Needs you" alerts stay until dismissed, "failed" pop-ups are limited to one per container per minute,
+and log text is plain with password-like values hidden.
 """
 
 import os

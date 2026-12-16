@@ -39,7 +39,7 @@ class MigrationTests(StoreTestCase):
         self.assertEqual(connection.execute("PRAGMA journal_mode").fetchone()[0], "wal")
         tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         connection.close()
-        self.assertTrue({"diagnoses", "snapshots", "outbox", "corrections"} <= tables)
+        self.assertTrue({"diagnoses", "snapshots", "outbox", "corrections", "image_suggestions"} <= tables)
         self.assertTrue(tables.isdisjoint({"subscribers", "users", "settings"}))
 
     def test_old_database_keeps_its_data_and_gets_a_safety_copy(self):
@@ -148,7 +148,7 @@ class PersistenceTests(StoreTestCase):
         store.save_snapshot("app", "c1", {})
 
         removed = store.truncate(tickets=True, snapshots=False)
-        self.assertEqual(removed, {"diagnoses": 1, "actions": 0, "events": 0, "corrections": 0, "outbox": 0})
+        self.assertEqual(removed, {"diagnoses": 1, "actions": 0, "events": 0, "corrections": 0, "image_suggestions": 0, "outbox": 0})
         self.assertEqual(store.load_history(10), [])
         self.assertIsNotNone(store.get_snapshot("c1"))
 

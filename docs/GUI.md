@@ -24,7 +24,7 @@ sentinel gui --port 9000 --no-browser
 |---|---|
 | Home | Start or stop monitoring and choose the mode, see every container with its state, read the diagnosis and the action taken for the selected one, see the quarantined (kept) containers and the latest events |
 | Recovery reports | A report for every problem: diagnosis, what changed since the last working version, the suggested fix with a copyable command, the recovery steps taken, the kept container, and the container logs. Also the full recovery history |
-| Source fixes | Start commands Sentinel corrected, or has a tested suggestion for. Enter your project folder to see the Dockerfile or compose file and the change it needs. **Apply and rebuild** changes the line, builds a new image, tests it on a copy and replaces the container. For Docker Compose projects it changes the file and shows the command to run. The same change is offered as one click, **Apply fix to source**, on a container's page and in its report |
+| Source fixes | **Check my image names**: enter your project folder to check the `FROM` and `image:` lines before building; a name that does not exist gets the nearest real images, with scores and a sandbox test, and **Change ... to this** edits the line (backup kept, nothing built). Below it: start commands Sentinel corrected, or has a tested suggestion for. Enter your project folder to see the Dockerfile or compose file and the change it needs. **Apply and rebuild** changes the line, builds a new image, tests it on a copy and replaces the container. For Docker Compose projects it changes the file and shows the command to run. The same change is offered as one click, **Apply fix to source**, on a container's page and in its report |
 | Pre-deploy check | Test a new image in a separate container for 30 s (no ports, no volumes, removed afterwards), see why it failed and how to fix it, and, if it passed, replace a running container with it. The old container is kept so you can go back |
 | Settings | Where alerts go: desktop pop-ups (Linux, on by default, can be turned off) and a webhook address, each with a test, the webhook queue (delivered, waiting, failed, with **Retry failed**), and which kinds of alert are sent. The database tools (backup, delete old data) are in a folded section at the bottom |
 | Event log | Everything Sentinel reports while running (the link at the top right) |
@@ -53,4 +53,17 @@ Password-like values are hidden in both. Each webhook message has an `id`, becau
 
 ## For developers
 
-API routes and security rules are documented at the top of `sentinel/interface/api.py`. The page source is in `frontend/` (see `frontend/README.md`). The look comes from the approved design: light blue and white, thin borders, Figtree and IBM Plex Mono.
+The API (JSON, every route needs the token header):
+
+| Route | What it does |
+|---|---|
+| `GET /api/status`, `POST /api/watcher/start` and `/stop` | Monitoring state and mode, switch monitoring on or off |
+| `GET /api/containers`, `/api/tickets[/<id>]`, `/api/actions`, `/api/events` | Containers, saved problems, recovery history, activity log |
+| `GET/PUT /api/settings`, `POST /api/notify/test` | Settings (secrets are never sent back), send a test alert |
+| `GET /api/db`, `POST /api/db/backup`, `/prune`, `/truncate` | Database health and care |
+| `POST /api/checks`, `GET /api/checks/<id>`, `POST /api/checks/<id>/replace` | Pre-deploy check of a new image, and replacing a container with it |
+| `GET /api/corrections[/<id>]`, `POST .../folder`, `.../apply` | Corrected start commands and applying them to the source |
+| `GET /api/image-suggestions[/<id>]`, `POST .../folder`, `.../choose` | Nearby images for a name that cannot be pulled, and choosing one |
+| `POST /api/source-check`, `GET /api/source-check/<id>`, `POST .../choose` | Check the image names of a project folder, and change a line |
+
+Security rules (see the top of `sentinel/interface/api.py`): 127.0.0.1 only, a random token per start, Host and Origin checks, small JSON bodies. The page source is in `frontend/` (see `frontend/README.md`). The look comes from the approved design: light blue and white, thin borders, Figtree and IBM Plex Mono.

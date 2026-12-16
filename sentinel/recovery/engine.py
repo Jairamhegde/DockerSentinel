@@ -1,32 +1,7 @@
 """
-Recovery.
-
-After a failure is diagnosed, Sentinel decides what to do about it and
-does it with an Ansible playbook (see automation.py):
-
-    root cause found by the diagnosis           action
-    ------------------------------------------  ---------------------------
-    out of memory, container has a limit        raise_memory (x1.5)
-    new image build broke it (Dockerfile step,  rollback to the last good
-      new code, new start command)                image
-    image pull failed for a temporary reason    pull again (retry_pull)
-      (registry unreachable, rate limit)
-    temporary problem (service not ready,       restart
-      health check failing, nothing changed)
-    start command cannot run (typo, wrong       fix_command: test a copy
-      file name)                                  first (see repairs.py)
-    needs a human (missing env var, bad port,   give_up -> alert the owner
-      wrong command, missing file, crash loop,
-      tried MAX_ATTEMPTS times already)
-
-decide() is pure logic, so every rule can be tested without Docker.
-RecoveryManager keeps track of each failing container ("incident"),
-runs the playbooks in a background thread and sends the notifications:
-
-    failed               every failure, with the action Sentinel takes
-    failed again         it was recovered (or an action ran) and failed again
-    recovered            it has been running fine for RECOVERED_AFTER seconds
-    cannot recover       a human has to fix it
+Recovery: after a diagnosis, decide() (pure logic) picks the action (restart, raise_memory, rollback, retry_pull, fix_command,
+suggest_image or give_up to a human) and RecoveryManager runs it with Ansible and sends the alerts: failed,
+failed again, recovered, cannot recover. See docs/DETAILS.md for the table of causes and actions.
 """
 
 import os
@@ -36,13 +11,15 @@ from datetime import datetime, timedelta
 
 from sentinel.diagnosis import changes, rules
 from sentinel.monitoring import collector, tracker
-from sentinel.recovery import archive, preflight, repairs
+from sentinel.recovery import archive, imagematch, imagesearch, preflight, repairs
 from sentinel.storage import store
 
 
 MAX_ATTEMPTS = 3
 MAX_MEMORY_RAISES = 2
 MAX_PULL_RETRIES = 2
+# Pull failures that waiting cannot fix, but a nearby real image might.
+SUGGEST_PULL_KINDS = ("not_found", "tag_missing")
 MEMORY_FACTOR = 1.5
 # How long a test copy must run before a repaired start command is trusted.
 REPAIR_TEST_SECONDS = 10
@@ -54,10 +31,8 @@ RECOVERED_AFTER = tracker.GOOD_AFTER_SECONDS
 INCIDENT_WINDOW = timedelta(minutes=float(os.environ.get("SENTINEL_INCIDENT_MINUTES") or 10))
 MUTE_AFTER_GIVE_UP = timedelta(minutes=30)
 
-# Crash threshold: a container that crashes more than CRASH_THRESHOLD times
-# within CRASH_PERIOD is not repaired any more - the owner is told at once.
-# This catches apps that crash again and again over a longer time, where each
-# crash on its own looks like a new, separate incident.
+# More than CRASH_THRESHOLD crashes within CRASH_PERIOD: stop repairing and tell the owner at once,
+# because each crash alone would look like a new incident.
 CRASH_THRESHOLD = int(os.environ.get("SENTINEL_CRASH_THRESHOLD") or 5)
 CRASH_PERIOD = timedelta(minutes=float(os.environ.get("SENTINEL_CRASH_PERIOD_MINUTES") or 60))
 
@@ -113,6 +88,7 @@ def label(action):
         "raise_memory": "raise the memory limit",
         "rollback": "roll back to the last good image",
         "retry_pull": "pull the image again",
+        "suggest_image": "suggest a nearby image",
         "fix_command": "fix the start command",
     }.get(action, action)
 
@@ -192,18 +168,9 @@ def is_permanent(trigger, evidence):
 
 def decide(trigger, evidence, differences, container, good_image_id, tried):
     """
-    Choose the recovery action.
-
-      trigger        "crashed", "failed to start", "unhealthy", "restart loop",
-                     "process killed (OOM)"
-      evidence       collected by collector.get_evidence()
-      differences    ranked changes since the last good run (may be empty)
-      container      {"memory": bytes, "restart_policy": str, "image_id": str}
-      good_image_id  image of the last good run, if it still exists locally
-      tried          actions already tried in this incident, oldest first
-
-    Returns {"action": restart | raise_memory | rollback | wait | give_up,
-             "reason": plain-English explanation, ...extra}.
+    Choose the recovery action from the trigger, the evidence, the ranked changes, the container, the last good image
+    and the actions already tried. Returns {"action", "reason", ...extra}; action is restart, raise_memory, rollback,
+    retry_pull, suggest_image, wait or give_up.
     """
     if len(tried) >= MAX_ATTEMPTS:
         return plan("give_up", "Tried " + str(len(tried)) + " times (" + ", ".join(label(a) for a in tried) +
@@ -242,10 +209,9 @@ def decide(trigger, evidence, differences, container, good_image_id, tried):
         return plan("give_up", "A container setting changed since it last worked: " + changes.describe(top) +
                     " Sentinel cannot safely guess the right value.")
 
-    # 3b. The image could not be downloaded for a temporary reason (registry
-    #     unreachable, rate limit). Pulling it again after a pause can work.
-    #     This comes before the "permanent" check, because a failed pull
-    #     means the container never started ("failed to start").
+    # 3b. The image could not be downloaded for a temporary reason (registry unreachable, rate limit):
+    #     pull again after a pause. Checked before the "permanent" test, because a failed pull means the
+    #     container never started ("failed to start").
     pull = rules.find_pull_failure(rules.get_text(evidence), evidence.get("image") or "")
 
     if pull is not None and pull["kind"] in rules.RETRYABLE_PULL_KINDS:
@@ -271,6 +237,34 @@ def decide(trigger, evidence, differences, container, good_image_id, tried):
         return plan("retry_pull", "The image " + image + " could not be downloaded: " + what +
                     ". That is usually temporary, so Sentinel will pull it again (up to 3 tries, 15 s apart) "
                     "and start the container.")
+
+    # 3c. The image name or tag does not exist (usually a typo). Waiting cannot fix it,
+    #     but Sentinel can look for the nearest real images and let the owner choose.
+    #     Nothing is changed here: this only decides to look.
+    if pull is not None and pull["kind"] in SUGGEST_PULL_KINDS:
+        image = evidence.get("image") or ""
+
+        if image == "" or image.startswith("sha256:"):
+            return plan("give_up", "The image could not be downloaded, but the container was started from an "
+                        "image ID, so there is no image name to look for.")
+
+        if pull["image"] != "" and not imagematch.same_repository(pull["image"], image):
+            return plan("give_up", "The failed download is for the image " + pull["image"] +
+                        ", not for this container's image (" + image + "), so a different image would not fix it.")
+
+        registry = imagematch.split_reference(image)["registry"]
+        if registry:
+            return plan("give_up", "The image " + image + " is on " + registry + ". Sentinel can only look for "
+                        "similar images on Docker Hub, so check the name and your login for that registry yourself.")
+
+        if "suggest_image" in tried:
+            return plan("give_up", "Similar images were already suggested for this container. "
+                        "A human has to choose one.")
+
+        what = "its tag (version) does not exist" if pull["kind"] == "tag_missing" else \
+            "no image with that name was found (a spelling mistake, or a private image)"
+        return plan("suggest_image", "The image " + image + " cannot be pulled: " + what + ". Sentinel will look "
+                    "for the nearest real images and test them. Nothing is changed until you choose one.", image=image)
 
     # 4. Errors a restart can never fix.
     if is_permanent(trigger, evidence):
@@ -480,6 +474,10 @@ class RecoveryManager:
             self.give_up(incident, trigger, decision["reason"], cause_lines, findings, kind, title)
             return
 
+        if action == "suggest_image":
+            self.suggest_images(incident, trigger, container["attrs"], decision, cause_lines, findings, kind, title)
+            return
+
         if action == "wait":
             incident.waiting = True
             self.record(name, "incident", "suggested", 0, "No action needed. " + decision["reason"])
@@ -581,6 +579,53 @@ class RecoveryManager:
             return plan("fix_command", repair["reason"] + " A test copy with that command worked.",
                         command=repair["command"], entrypoint=repair["entrypoint"])
         return None
+
+    def suggest_images(self, incident, trigger, attrs, decision, cause_lines, findings, kind, title):
+        """
+        Look for real images near the one that cannot be pulled, test the best two in a sandbox and tell the owner, who
+        chooses. In monitor-only mode nothing is pulled or started. Nothing is applied here.
+        """
+        name = incident.name
+        image = decision["image"]
+        incident.tried.append("suggest_image")
+        incident.waiting = False
+
+        try:
+            found = imagesearch.find_alternatives(self.client, image)
+        except Exception as error:
+            self.printer("[recovery] image search failed: " + type(error).__name__ + ": " + str(error))
+            found = {"status": "offline", "candidates": []}
+
+        if found["status"] != "found":
+            why = {
+                "offline": "Docker Hub could not be reached, so nothing could be compared. Check the name and "
+                           "your connection.",
+                "other_registry": "The image is on another registry, which Sentinel cannot search.",
+            }.get(found["status"], "No image on Docker Hub is close to that name.")
+            self.give_up(incident, trigger, "The image " + image + " cannot be pulled and no similar image was "
+                         "found. " + why + " Use another image.", cause_lines, findings, kind, title)
+            return
+
+        if self.enabled:
+            for candidate in found["candidates"]:
+                candidate["test"] = imagesearch.test_candidate(self.client, candidate, attrs, name, self.printer)
+        else:
+            for candidate in found["candidates"]:
+                candidate["test"] = {"passed": False, "reason": "not tested (auto-recovery is off)", "network": False}
+
+        reason = "The image " + image + " cannot be pulled. Sentinel found these close images; you choose."
+        if self.enabled:
+            try:
+                store.save_image_suggestion(name, image, found["candidates"], reason)
+            except Exception as error:
+                self.printer("[recovery] could not save the image suggestion: " + str(error))
+
+        self.record(name, "suggest_image", "suggested", len(incident.tried),
+                    ", ".join(item["image"] for item in found["candidates"]))
+        incident.gave_up_at = datetime.now()
+        self.notify(name, "cannot_recover", name + ": the image " + image + " does not exist",
+                    cause_lines + ["Close images, nothing has been changed:"] + describe_candidates(found["candidates"]) +
+                    ["Choose one on the 'Source fixes' page. Sentinel changes your files only when you press Apply."])
 
     def remember_correction(self, name, attrs, repair):
         """
@@ -702,6 +747,29 @@ class RecoveryManager:
             return False
         running_for = (datetime.now().astimezone() - started).total_seconds()
         return running_for >= RECOVERED_AFTER
+
+
+def describe_candidates(candidates):
+    """
+    One line per suggested image for the alert: name, scores, who publishes it, test result,
+    and the "nearest, not the actual match" notes.
+    """
+    lines = []
+    for number, item in enumerate(candidates, 1):
+        text = str(number) + ". " + item["image"] + " - name match " + str(item["name_score"]) + "%"
+        text += ", official Docker image" if item.get("official") else ", " + str(item.get("stars", 0)) + " stars"
+        if item.get("tag_changed"):
+            text += ", tag changed (" + str(item["tag_score"]) + "% match)"
+        test = item.get("test")
+        if test:
+            text += "; test: " + ("started and stayed up" if test["passed"] else "did not pass (" + test["reason"] + ")")
+        lines.append(text)
+        for note in (item.get("name_note"), item.get("tag_note")):
+            if note:
+                lines.append("   " + note)
+        if item.get("major_change"):
+            lines.append("   This is a different major version. Check that your app supports it.")
+    return lines
 
 
 def describe_findings(findings):

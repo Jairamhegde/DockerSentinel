@@ -6,10 +6,8 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 export const LIVE_MS = 1000
 
 /**
- * Load data now and then again every `intervalMs` while the browser tab is visible.
- * Never runs two requests at once, ignores answers that arrive after the page
- * was left, and keeps the last good data when a refresh fails.
- * Returns { data, error, loading, reload }.
+ * Load data now and every `intervalMs` while the tab is visible: one request at a time, late answers ignored,
+ * the last good data kept when a refresh fails. Returns { data, error, loading, reload }.
  */
 export function usePolling(loader, intervalMs, deps = []) {
   const [state, setState] = useState({ data: null, error: null, loading: true })
@@ -51,9 +49,7 @@ export function usePolling(loader, intervalMs, deps = []) {
 }
 
 /**
- * Wrap a button action: tracks "working" (to disable the button) and the
- * message to show afterwards. run(fn) calls fn(); its result text becomes a
- * success message, a thrown error becomes an error message.
+ * Wrap a button action: run(fn) tracks "working"; its result text becomes a message, a thrown error an error message.
  * Returns { working, message, error, run, clear }.
  */
 export function useAction() {

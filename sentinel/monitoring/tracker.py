@@ -1,18 +1,7 @@
 """
-Tracker.
-
-Keeps the snapshot history up to date, so "what changed since it last
-worked?" can be answered when something fails.
-
-Life of a snapshot:
-
-    container starts      -> snapshot saved as "candidate"
-    runs 30+ seconds OK   -> "good"   (healthy, if it has a health check)
-    exits with 0 / 143    -> "good"   (finished normally, or stopped by the user)
-    crashes before that   -> "bad"
-
-When a container fails, its settings are compared with the last "good"
-snapshot of the same app.
+Keeps the snapshot history up to date. A snapshot starts as "candidate", becomes "good" after 30+ seconds OK
+(or exit 0 / 143) and "bad" if it crashes earlier. A failing container is compared with the last "good" one
+of the same app.
 """
 
 import os
@@ -138,10 +127,8 @@ def good_image_tag(app_key):
 
 def keep_good_image(client, app_key, image_id):
     """
-    Tag the image of a good run as sentinel-good:<app>, so it can still be
-    rolled back to after the user rebuilds the same tag. Without this, Docker
-    (with the containerd image store) deletes the old untagged image at once.
-    The tag moves to the newest good image, so only one copy per app is kept.
+    Tag the image of a good run as sentinel-good:<app> so it can still be rolled back to after the user rebuilds the
+    same tag (the containerd image store deletes the old untagged image at once). One copy per app is kept.
     """
     try:
         client.images.get(image_id).tag(GOOD_IMAGE_REPOSITORY, good_image_tag(app_key))
@@ -151,10 +138,8 @@ def keep_good_image(client, app_key, image_id):
 
 def find_changes(evidence):
     """
-    Compare a failing container with the last good run of the same app.
-
-    Returns a finding for the ticket, or None if there is no earlier
-    good run to compare with (for example the very first run).
+    Compare a failing container with the last good run of the same app. Returns a finding, or None when there is
+    no earlier good run (for example the very first run).
     """
     good, data = load_runs(evidence)
     if good is None:
@@ -203,11 +188,8 @@ def change_analysis(evidence):
 
 def diagnose_with_history(evidence):
     """
-    The normal rules, plus "what changed since it last worked?" on top
-    when there is an earlier good run to compare with.
-
-    If real changes were found, the generic "not a known pattern"
-    finding is dropped - the changes are the better explanation.
+    The normal rules, plus "what changed since it last worked?" when there is an earlier good run. Real changes
+    replace the generic "not a known pattern" finding.
     """
     findings = rules.diagnose(evidence)
 

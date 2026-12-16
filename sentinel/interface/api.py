@@ -1,31 +1,7 @@
 """
-Local API and web server for the graphical interface.
-
-"sentinel gui" starts this server on the user's own computer (127.0.0.1 only)
-and opens the page in the browser. The page (built from the "frontend" folder,
-copied to interface/static/) talks to this file over JSON:
-
-    GET  /api/status                      monitoring state + what is set up
-    POST /api/watcher/start | stop        switch monitoring on / off
-    GET  /api/containers                  all containers
-    GET  /api/tickets[/<id>]              saved problems
-    GET  /api/actions   /api/events       recovery history, activity log
-    GET/PUT /api/settings                 settings (secrets are never sent back)
-    GET  /api/db                          database health
-    POST /api/db/backup | prune | truncate
-    POST /api/notify/test                 send a test message on one channel
-    POST /api/checks, GET /api/checks/<id>, POST /api/checks/<id>/replace
-                                          pre-deploy check of a new image
-
-Why it is safe to run next to a browser (the API can restart containers, so
-a random website must not be able to drive it):
-  - it only listens on 127.0.0.1, never on the network;
-  - every /api request needs the random token created at start-up, sent in a
-    header (a website cannot add that header to a request to us);
-  - the Host header must be the local address (stops DNS-rebinding), and a
-    browser's Origin header, when present on a change request, must be too;
-  - request bodies are limited in size and must be JSON.
-Only the standard library is used.
+Local API and web server for the interface ("sentinel gui"): JSON routes plus the built page, standard library only.
+Safe next to a browser because it listens on 127.0.0.1 only, every /api request needs the start-up token in a header,
+the Host (and Origin) header must be local, and request bodies are small JSON. Routes: docs/GUI.md.
 """
 
 import hmac
@@ -45,7 +21,7 @@ import docker
 from sentinel import config
 from sentinel.monitoring import tracker
 from sentinel.notifications import desktop, notifier, webhook
-from sentinel.recovery import automation, preflight, sourcefix
+from sentinel.recovery import automation, preflight, sourcecheck, sourcefix
 from sentinel.storage import store
 
 
@@ -142,21 +118,16 @@ def short_ticket(row):
 
 class ApiServer:
     """
-    The local web server: JSON API plus the static page.
-
-    Create it with the Watcher it controls, call start(), open `url` in the
-    browser, call stop() when done.
+    The local web server: JSON API plus the static page. Create it with the Watcher it controls, call start(),
+    open `url` in the browser, call stop() when done.
     """
 
     HOST = "127.0.0.1"
 
     def __init__(self, watcher, port=8765, token=None, static_dir=None, docker_factory=None):
         """
-        watcher     the Watcher that is started / stopped / read
-        port        preferred port; if it is busy the next free one is used
-        token       the session token (random by default; tests pass their own)
-        static_dir  folder with the built page (defaults to interface/static)
-        docker_factory  makes a Docker client for pre-deploy checks (replaced in tests)
+        watcher: the Watcher to control. port: preferred port (the next free one is used if busy). token: the session
+        token (random by default). static_dir: the built page. docker_factory: makes a Docker client (replaced in tests).
         """
         self.watcher = watcher
         self.preferred_port = port
@@ -166,6 +137,8 @@ class ApiServer:
         self.checks = {}                # id -> pre-deploy check (see start_check)
         self.checks_lock = threading.Lock()
         self.fixes = {}                 # correction id -> {"state", "message"} of "apply and rebuild"
+        self.image_jobs = {}            # image suggestion id -> {"state", "message"} of "use this image"
+        self.source_checks = {}         # id -> a check of the image names in a project folder
         self.httpd = None
         self.thread = None
         self.port = None
@@ -256,6 +229,13 @@ class ApiServer:
             ("GET", r"/api/corrections/(\d+)", self.get_correction),
             ("POST", r"/api/corrections/(\d+)/folder", self.post_folder),
             ("POST", r"/api/corrections/(\d+)/apply", self.post_apply),
+            ("GET", r"/api/image-suggestions", self.get_image_suggestions),
+            ("GET", r"/api/image-suggestions/(\d+)", self.get_image_suggestion),
+            ("POST", r"/api/image-suggestions/(\d+)/folder", self.post_image_folder),
+            ("POST", r"/api/image-suggestions/(\d+)/choose", self.post_image_choose),
+            ("POST", r"/api/source-check", self.start_source_check),
+            ("GET", r"/api/source-check/([0-9a-f]+)", self.get_source_check),
+            ("POST", r"/api/source-check/([0-9a-f]+)/choose", self.post_source_choose),
             ("POST", r"/api/checks", self.start_check),
             ("GET", r"/api/checks/([0-9a-f]+)", self.get_check),
             ("POST", r"/api/checks/([0-9a-f]+)/replace", self.replace_check),
@@ -429,7 +409,7 @@ class ApiServer:
             raise ApiError(400, "Choose the source folder and file first.")
 
         with self.checks_lock:
-            if any(job["state"] == "running" for job in self.fixes.values()):
+            if self.fix_running():
                 raise ApiError(409, "Another fix is still running.")
             job = {"state": "running", "message": "Starting"}
             self.fixes[item["id"]] = job
@@ -452,6 +432,171 @@ class ApiServer:
             job.update(state="failed", message="Something went wrong: " + type(error).__name__ + ": " + str(error))
         store.save_event("info", "source-fix", item["container"] + ": " + job["message"][:500])
 
+    def fix_running(self):
+        """True while a source fix or an image change is running (only one at a time)."""
+        jobs = list(self.fixes.values()) + list(self.image_jobs.values())
+        return any(job["state"] == "running" for job in jobs)
+
+    # -- images found near a name that could not be pulled -------------------
+
+    def find_image_suggestion(self, suggestion_id):
+        """The saved suggestion with this id, or a 404."""
+        found = store.load_image_suggestions(int(suggestion_id))
+        if not found:
+            raise ApiError(404, "There is no such image suggestion.")
+        return found[0]
+
+    def image_view(self, item, containers):
+        """One image suggestion as the page shows it, with the state of its container now."""
+        now = {row["name"]: row for row in containers}.get(item["container"])
+        return {
+            "id": item["id"], "at": item["at"], "container": item["container"], "wrong": item["wrong_image"],
+            "reason": item["reason"], "status": item["status"], "chosen": item["chosen"],
+            "candidates": item["candidates"],
+            "state": now.get("state", "") if now else "removed",
+            "container_status": now.get("status", "") if now else "",
+        }
+
+    def get_image_suggestions(self, query, body):
+        """GET /api/image-suggestions: names that could not be pulled, with the nearby images found."""
+        containers = self.watcher.list_containers()[2]
+        return 200, {"suggestions": [self.image_view(item, containers) for item in store.load_image_suggestions()]}
+
+    def get_image_suggestion(self, query, body, suggestion_id):
+        """GET /api/image-suggestions/<id>: the suggestion plus, for each candidate, the file change it needs."""
+        item = self.find_image_suggestion(suggestion_id)
+        view = self.image_view(item, self.watcher.list_containers()[2])
+        view.update(folder=item["folder"], files=[], job=self.image_jobs.get(item["id"]))
+        if item["folder"] and os.path.isdir(item["folder"]):
+            for candidate in item["candidates"]:
+                candidate["files"] = sourcefix.describe_image_source(item["folder"], item["wrong_image"],
+                                                                     candidate["image"])
+            view["candidates"] = item["candidates"]
+        return 200, {"suggestion": view}
+
+    def post_image_folder(self, query, body, suggestion_id):
+        """POST /api/image-suggestions/<id>/folder {"folder"}: the owner says where the source is."""
+        item = self.find_image_suggestion(suggestion_id)
+        try:
+            folder = sourcefix.check_folder(need_object(body).get("folder"))
+        except sourcefix.SourceError as error:
+            raise ApiError(400, str(error))
+        store.update_image_suggestion(item["container"], folder=folder)
+        return 200, {"folder": folder}
+
+    def post_image_choose(self, query, body, suggestion_id):
+        """
+        POST /api/image-suggestions/<id>/choose {"image", "file", "hash", "confirm": true}:
+        the owner picks one of the suggested images. "file" and "hash" are optional (a
+        container started with `docker run` has no file). Runs in the background; poll the suggestion.
+        """
+        item = self.find_image_suggestion(suggestion_id)
+        options = need_object(body)
+        if options.get("confirm") is not True:
+            raise ApiError(400, "Confirm the change first.")
+        chosen = options.get("image")
+        if chosen not in [candidate["image"] for candidate in item["candidates"]]:
+            raise ApiError(400, "Choose one of the suggested images.")
+        name, expected = options.get("file") or "", options.get("hash") or ""
+        if name and (not item["folder"] or not isinstance(name, str) or not isinstance(expected, str)):
+            raise ApiError(400, "Choose the source folder and file first.")
+
+        with self.checks_lock:
+            if self.fix_running():
+                raise ApiError(409, "Another fix is still running.")
+            job = {"state": "running", "message": "Starting"}
+            self.image_jobs[item["id"]] = job
+        threading.Thread(target=self.run_image_fix, args=(item, chosen, name, expected, job), daemon=True).start()
+        return 202, {"job": job}
+
+    def run_image_fix(self, item, chosen, name, expected, job):
+        """Thread body of post_image_choose."""
+        def progress(text):
+            job["message"] = text
+
+        try:
+            job["message"] = sourcefix.apply_image_fix(
+                self.docker_factory(), item["container"], item["wrong_image"], chosen, item["folder"], name,
+                expected, progress)
+            job["state"] = "done"
+            store.update_image_suggestion(item["container"], status="applied", chosen=chosen)
+        except sourcefix.SourceError as error:
+            job.update(state="failed", message=str(error))
+        except Exception as error:
+            job.update(state="failed", message="Something went wrong: " + type(error).__name__ + ": " + str(error))
+        store.save_event("info", "image-fix", item["container"] + ": " + job["message"][:500])
+
+    # -- the image names in a project folder ---------------------------------
+
+    def start_source_check(self, query, body):
+        """
+        POST /api/source-check {"folder", "test"?}: check the FROM and image: lines in a background thread (nearest real
+        images are sandbox-tested unless test is false). Answers 202 with the id; poll GET /api/source-check/<id>. One at a time.
+        """
+        options = need_object(body)
+        test = options.get("test", True)
+        if not isinstance(test, bool):
+            raise ApiError(400, "'test' must be true or false.")
+        try:
+            folder = sourcefix.check_folder(options.get("folder"))
+        except sourcefix.SourceError as error:
+            raise ApiError(400, str(error))
+
+        with self.checks_lock:
+            if any(job["state"] == "running" for job in self.source_checks.values()):
+                raise ApiError(409, "Another source check is still running.")
+            job = {"id": secrets.token_hex(4), "folder": folder, "state": "running", "message": "Reading the files",
+                   "results": [], "found": 0}
+            self.source_checks[job["id"]] = job
+            for old in list(self.source_checks)[:-20]:
+                del self.source_checks[old]
+        threading.Thread(target=self.run_source_check, args=(job, test), daemon=True).start()
+        return 202, {"check": job}
+
+    def run_source_check(self, job, test):
+        """Thread body of start_source_check."""
+        try:
+            references = sourcecheck.find_images(job["folder"])
+            job["found"] = len(references)
+            job["message"] = "Asking the registry about " + str(len(references)) + " image name(s)"
+            results = sourcecheck.check_images(self.docker_factory(), references, test=test,
+                                               printer=lambda text: job.update(message=text))
+            job.update(results=results, state="done", message="")
+        except Exception as error:
+            job.update(state="failed", message="The check could not run: " + type(error).__name__ + ": " + str(error))
+
+    def get_source_check(self, query, body, check_id):
+        """GET /api/source-check/<id>: the state and, when done, every image with its status and candidates."""
+        job = self.source_checks.get(check_id)
+        if job is None:
+            raise ApiError(404, "There is no such check.")
+        return 200, {"check": job}
+
+    def post_source_choose(self, query, body, check_id):
+        """
+        POST /api/source-check/<id>/choose {"image", "to", "confirm": true}: replace the missing
+        image `image` by one of its suggested images `to`, on every line that names it (a
+        backup of each file is kept). Nothing is built or started.
+        """
+        job = self.source_checks.get(check_id)
+        if job is None or job["state"] != "done":
+            raise ApiError(404, "There is no finished check with that id.")
+        options = need_object(body)
+        if options.get("confirm") is not True:
+            raise ApiError(400, "Confirm the change first.")
+        item = next((entry for entry in job["results"] if entry["image"] == options.get("image")
+                     and entry["status"] == "missing"), None)
+        if item is None:
+            raise ApiError(400, "That image is not one of the missing images of this check.")
+        chosen = options.get("to")
+        try:
+            backups = sourcecheck.apply_choice(job["folder"], item, chosen)
+        except sourcefix.SourceError as error:
+            raise ApiError(400, str(error))
+        item["changed_to"] = chosen
+        store.save_event("info", "source-check", "Changed " + item["image"] + " to " + chosen + " in " + job["folder"])
+        return 200, {"changed": len(backups), "backups": backups, "check": job}
+
     # -- settings ------------------------------------------------------------
 
     def get_settings(self, query, body):
@@ -460,10 +605,8 @@ class ApiServer:
 
     def put_settings(self, query, body):
         """
-        PUT /api/settings {"key": value, ...}: change settings. A wrong value
-        rejects the whole request (nothing is saved). The new values apply
-        straight away; monitoring that is running must be restarted for
-        alert settings to take effect (restart_required says so).
+        PUT /api/settings {"key": value, ...}: change settings. A wrong value rejects the whole request. New values apply
+        at once; running monitoring must be restarted for alert settings (restart_required says so).
         """
         updates = need_object(body)
         try:
@@ -496,11 +639,8 @@ class ApiServer:
 
     def post_truncate(self, query, body):
         """
-        POST /api/db/truncate: permanently delete data. The caller must send
-        "confirm": "DELETE" (the page asks the user to type it). A backup is
-        saved first unless "backup": false.
-
-        Body: {"tickets": bool, "snapshots": bool, "confirm": "DELETE"}
+        POST /api/db/truncate {"tickets", "snapshots", "confirm": "DELETE"}: permanently delete data. A backup is saved
+        first unless "backup" is false.
         """
         options = need_object(body)
         if options.get("confirm") != "DELETE":
@@ -670,10 +810,8 @@ class ApiServer:
 
     def replace_check(self, query, body, check_id):
         """
-        POST /api/checks/<id>/replace {"confirm": true}: replace the container of a check
-        that PASSED with the tested image. The old container is kept (stopped) as
-        "<name>-previous-<time>". Needs an explicit confirm and Ansible; it changes a container,
-        so it happens only on this deliberate request, never as part of the test.
+        POST /api/checks/<id>/replace {"confirm": true}: replace the container of a PASSED check with the tested image; the
+        old one is kept as "<name>-previous-<time>". Needs confirm and Ansible, and never happens as part of the test.
         """
         options = need_object(body)
         if options.get("confirm") is not True:

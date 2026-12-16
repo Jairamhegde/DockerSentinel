@@ -1,17 +1,7 @@
 """
-The webhook queue.
-
-Every alert for the webhook is first saved in the database (table "outbox") and
-only then sent, so it survives a restart or a network outage.
-
-  delivered            marked "sent"
-  temporary problem    (no connection, busy server, rate limit) tried again
-                       after 10 s, 30 s, 2 min, 10 min, 30 min, then hourly
-  permanent problem    (such as 404), or older than 24 hours: marked "failed"
-
-Delivery is "at least once": a crash at the wrong moment can send an alert
-twice, so every message carries an "id" the receiver can check. The webhook
-address is never stored.
+The webhook queue: every alert is saved in the database (table "outbox") before it is sent, so it survives a restart.
+Temporary problems are retried (10 s, 30 s, 2 min ... then hourly); permanent ones (404) or messages older than 24 hours
+are marked "failed". Delivery is at least once, so each message has an "id". The webhook address is never stored.
 """
 
 import uuid

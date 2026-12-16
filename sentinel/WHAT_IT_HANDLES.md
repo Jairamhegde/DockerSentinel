@@ -30,6 +30,7 @@ Only the actions below are ever taken, and only on the container that failed.
 | The **start command cannot run** and a different one worked before | Tests the old command on a throwaway copy, then **re-creates the container with it**, keeping the current image | Once |
 | The image **could not be downloaded** for a temporary reason (registry unreachable, rate limit) | **Pulls it again** and starts it | 2 times |
 | A **temporary problem**: a service it needs was not ready ("connection refused"), the health check failed, or nothing changed since it last worked | **Restarts** it | 2 times |
+| The **image name or tag does not exist** in a container that exists (rare: `docker run` and `docker compose up` create no container when a pull fails; for a Dockerfile use `sentinel build` or `sentinel check-source`) | **Suggests the two nearest real images**, tested in a sandbox, and **you choose**. Nothing is applied until you press the button. Under 70% match it says "nearest, not the actual match"; with no match it alerts you | Once |
 | It crashed and **Docker's restart policy** (`always`, `unless-stopped`, `on-failure`) already restarts it | **Nothing**, only watches whether that works | - |
 
 "Last good run" means a version that ran healthy for 30 seconds (adjustable).
@@ -49,7 +50,7 @@ Restarting or rolling back would not help, or Sentinel cannot know the right val
 | A **library is missing** (`ModuleNotFoundError`, `cannot find module`) | Needs a rebuild |
 | The **port is already in use** | Another program owns it |
 | **Wrong CPU type** (`exec format error`) or a **hard crash** (exit code 139) | The image does not suit this machine |
-| The **image can never be pulled**: wrong name or tag, login required, no build for this CPU | Retrying gives the same answer |
+| The **image can never be pulled**: login required, no build for this CPU, an image on a registry other than Docker Hub | Retrying gives the same answer |
 | A container that **cannot start at all** (Docker refuses to create it) | Starting it again would fail the same way |
 | It is in a **crash loop** (more than 3 restarts) | Restarting again will not help |
 | It **still fails after the limits above**, or after 3 attempts in total | Further tries would only hide the problem |

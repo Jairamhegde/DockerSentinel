@@ -1,14 +1,5 @@
-"""
-
 import isolate  # noqa: F401  (must come first: temporary database)
-Tests for the .env reader (sentinel/envfile.py) and the webhook sender
-(sentinel/notifications/webhook.py).
-
-The webhook tests talk to a small server running on this computer
-(127.0.0.1), so no internet and no real webhook is needed.
-
-    python3 -m unittest discover tests
-"""
+"""Tests for the .env reader and the webhook sender, against a small local server (no internet)."""
 
 import json
 import os

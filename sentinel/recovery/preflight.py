@@ -1,29 +1,7 @@
 """
-Pre-check: try a new image BEFORE it replaces the running container.
-
-    sentinel try-image myapp:2 --container myapp            only test it
-    sentinel try-image myapp:2 --container myapp --replace  test it, and replace myapp only if it passes
-
-Why: if you replace a working container with a broken new build, the service is
-down until a rollback finishes. Starting the new image NEXT TO the old one first
-means a broken build (missing program, wrong command, crash on start, failing
-health check) is found while the old container is still serving.
-
-How it stays harmless:
-  - The test copy is a separate container with its own name (naming.candidate_name),
-    so the running container is never touched.
-  - It gets NO published ports and NO volumes. It cannot take over a port, and it
-    cannot write into the real data. (So it proves "the image starts and stays up"; it
-    cannot prove that the app works against your real data.)
-  - It does get the settings the user gave the running container (environment
-    variables, command, user, working directory, memory limit, a custom network), because
-    many failures are exactly "missing environment variable".
-  - It is always removed afterwards, even if something goes wrong.
-  - The watchers ignore it (naming.is_candidate), so it never raises a ticket or an alert.
-
-Replacing (--replace) keeps the old container (stopped, renamed
-"<name>-previous-<time>") so there is always a way back, and puts it back if the
-replacement fails. Containers managed by Docker Compose are never replaced this way.
+Pre-check: try a new image BEFORE it replaces the running container (`sentinel try-image IMAGE --container NAME
+[--replace]`). The test copy has its own name, NO published ports and NO volumes, gets the container's settings, is always
+removed, and the watchers ignore it. --replace keeps the old container as "<name>-previous-<time>".
 """
 
 import time
@@ -45,13 +23,9 @@ UNSAFE_NETWORKS = ("host", "none")
 
 def candidate_settings(attrs, image_config):
     """
-    The settings of a running container (`attrs` = docker inspect) that the test
-    copy should get. Only what the USER gave to "docker run" is copied; what comes
-    from the old image's own defaults is left out so the NEW image's defaults apply.
-
-    Copied: command, entrypoint, environment, user, working directory, memory limit,
-    and a custom network. Never copied: ports, volumes, restart policy, labels, host
-    network - so the copy cannot disturb the running container or its data.
+    The settings of a running container (`attrs` = docker inspect) that the test copy gets: only what the USER gave to
+    "docker run" (command, entrypoint, environment, user, workdir, memory limit, a custom network). Never ports, volumes,
+    restart policy, labels or host network.
     """
     variables = automation.rollback_vars(attrs, image_config, "unused")
     settings = {}
@@ -78,13 +52,9 @@ def candidate_settings(attrs, image_config):
 
 def judge(state, elapsed, wait, one_shot=False):
     """
-    Decide from the container's state (docker inspect "State") what the test says.
-    Returns ("pass" | "fail" | "wait", reason). Pure logic, no Docker.
-
-    Passes when it is still running after `wait` seconds (and healthy, when it
-    has a health check). Fails at once when it exits, restarts, is killed for
-    memory, or its health check says unhealthy. With one_shot=True a clean exit
-    (code 0) counts as a pass, for jobs that are meant to finish.
+    Decide from the container's State what the test says: ("pass" | "fail" | "wait", reason). Pure logic. Passes when it
+    is still running after `wait` seconds (and healthy); fails when it exits, restarts, is OOM-killed or unhealthy.
+    With one_shot=True a clean exit (code 0) also passes.
     """
     status = state.get("Status", "")
     health = (state.get("Health") or {}).get("Status", "")
@@ -167,13 +137,9 @@ def gather_failure(client, container, result):
 def run_candidate(client, image, settings, wait, one_shot=False, base=None, progress=None,
                   sleep=time.sleep, clock=time.monotonic):
     """
-    Start `image` as a test copy and watch it for `wait` seconds.
-
-    Returns a dictionary: passed, reason, elapsed, name, evidence, findings, error.
-    "error" is True when the test could not be run at all (for example the image
-    is not on this machine) - that is not a verdict about the image.
-    progress(seconds) is called about every 5 s so a terminal can show life.
-    Never leaves the test container behind.
+    Start `image` as a test copy and watch it for `wait` seconds. Returns passed, reason, elapsed, name, evidence,
+    findings and error (True when the test could not run at all, which is not a verdict). progress(seconds) is
+    called every ~5 s. Never leaves the test container behind.
     """
     result = new_result()
 
@@ -244,17 +210,19 @@ def remove_quietly(container):
 
 def replace_container(client, name, image):
     """
-    Replace the container `name` with a new one made from `image`, keeping the
-    user's settings (ports, volumes, environment ... exactly as before). The old
-    container is kept (stopped) as "<name>-previous-<time>"; if the replacement
-    fails it is put back.
-
-    Returns (ok, message). Never raises.
+    Replace the container `name` with one made from `image`, keeping its settings. The old container is kept
+    as "<name>-previous-<time>" and put back if the replacement fails. Returns (ok, message). Never raises.
     """
     try:
         old = client.containers.get(name)
         attrs = old.attrs
+    except Exception as error:
+        return False, "could not read the container " + name + " (" + type(error).__name__ + "). Nothing was changed."
+
+    try:
         old_config = client.images.get(attrs["Image"]).attrs["Config"]
+    except docker.errors.ImageNotFound:
+        old_config = {}     # its image never came (a name that cannot be pulled): every setting is the user's
     except Exception as error:
         return False, "could not read the container " + name + " (" + type(error).__name__ + "). Nothing was changed."
 

@@ -1,34 +1,7 @@
 """
-Webhook alerts.
-
-Every alert is sent, as JSON, to one web
-address (a webhook). Slack, Mattermost and Discord ("/slack" at the end of
-the address) accept it as it is, and your own server can read it too.
-
-The only setting is the address:
-
-    WEBHOOK_URL=https://hooks.example.com/your/secret/path
-
-Put it in the .env file (see envfile.py) or `export` it. Without it, the
-webhook is off and nothing is sent.
-
-The address is a secret (many services hide a password inside it), so it is
-never printed, never saved and never put in an error message.
-
-The message is plain JSON:
-
-    {
-      "text":      "<icon> DockerSentinel: <title>\\n<lines...>",   <- what Slack shows
-      "source":    "DockerSentinel",
-      "kind":      "failed" | "failed_again" | "recovered" | "cannot_recover" | "memory_leak",
-      "title":     "web crashed",
-      "container": "web",
-      "lines":     ["Cause: ...", "Action 1/3: ..."],
-      "time":      "2026-12-03T16:20:00+00:00"
-    }
-
-This file only builds and sends the message. It uses the standard library
-(urllib) and never talks to Docker.
+Webhook alerts: every alert is sent as JSON ("text", "source", "kind", "title", "container", "lines", "time") to the
+address in WEBHOOK_URL (Slack, Mattermost and Discord "/slack" accept it as is). The address is a secret: never
+printed, saved or put in an error message. Standard library only (urllib).
 """
 
 import json

@@ -1,11 +1,5 @@
-"""
-
 import isolate  # noqa: F401  (must come first: temporary database)
-Tests for the recovery decision, the memory-leak check and the Ansible
-variables. Pure logic only: no Docker, no Ansible, no network needed.
-
-    python3 -m unittest discover -s tests
-"""
+"""Tests for the recovery decision, the memory-leak check and the Ansible variables (no Docker, no network)."""
 
 import os
 import sys
@@ -453,3 +447,140 @@ class AlertFilterTests(unittest.TestCase):
 
     def test_everything_is_sent_by_default(self):
         self.assertNotEqual(self.send("failed"), [])
+
+
+class SuggestImageDecisionTests(unittest.TestCase):
+    """The suggest_image action: an image name or tag that does not exist."""
+
+    TAG_MISSING = 'manifest for nginx:1.25.99 not found: manifest unknown: manifest unknown'
+    NOT_FOUND = "pull access denied for nginxx, repository does not exist or may require 'docker login'"
+
+    def decide(self, image="nginxx:1.25", error=NOT_FOUND, tried=()):
+        ev = evidence(status="created", exit_code=0, image=image, error=error)
+        return recovery.decide("failed to start", ev, [], container(), None, list(tried))
+
+    def test_a_missing_name_looks_for_nearby_images(self):
+        result = self.decide()
+
+        self.assertEqual(result["action"], "suggest_image")
+        self.assertEqual(result["image"], "nginxx:1.25")
+        self.assertIn("Nothing is changed until you choose", result["reason"])
+
+    def test_a_missing_tag_looks_for_nearby_images_too(self):
+        result = self.decide(image="nginx:1.25.99", error=self.TAG_MISSING)
+
+        self.assertEqual(result["action"], "suggest_image")
+        self.assertIn("tag", result["reason"])
+
+    def test_it_only_suggests_once(self):
+        result = self.decide(tried=["suggest_image"])
+
+        self.assertEqual(result["action"], "give_up")
+        self.assertIn("already suggested", result["reason"])
+
+    def test_another_registry_is_left_to_a_human(self):
+        result = self.decide(image="ghcr.io/me/app:1", error="pull access denied for ghcr.io/me/app")
+
+        self.assertEqual(result["action"], "give_up")
+        self.assertIn("Docker Hub", result["reason"])
+
+    def test_an_image_id_has_no_name_to_look_for(self):
+        result = self.decide(image="sha256:abc")
+
+        self.assertEqual(result["action"], "give_up")
+
+    def test_a_pull_of_a_different_image_is_not_suggested_for(self):
+        result = self.decide(image="myapp:1.0", error="pull access denied for nginxx, repository does not exist")
+
+        self.assertEqual(result["action"], "give_up")
+
+    def test_a_login_problem_is_not_treated_as_a_typo(self):
+        result = self.decide(error="unauthorized: authentication required while pulling nginxx")
+
+        self.assertNotEqual(result["action"], "suggest_image")
+
+
+class SuggestImagesTests(unittest.TestCase):
+    """The recovery manager's handling of a suggestion: search, test, save, alert. Nothing is applied."""
+
+    CANDIDATE = {"image": "nginx:1.25", "name": "nginx", "official": True, "stars": 1, "name_score": 91,
+                 "name_note": "", "tag": "1.25", "tag_score": 100, "tag_note": "", "tag_changed": False,
+                 "major_change": False}
+
+    def manager(self, enabled=True):
+        sent = []
+        notifier_ = mock.Mock()
+        notifier_.notify.side_effect = lambda *args, **kwargs: sent.append((args, kwargs))
+        manager = recovery.RecoveryManager(notifier_, lambda text: None, enabled=enabled)
+        manager.client = mock.Mock()
+        manager.sent = sent
+        return manager
+
+    def run_suggest(self, manager, found, tested=None):
+        incident = recovery.Incident("web")
+        decision = {"action": "suggest_image", "reason": "r", "image": "nginxx:1.25"}
+        tested = tested or {"passed": True, "reason": "it kept running for 10 s", "network": True}
+        with mock.patch.object(recovery.imagesearch, "find_alternatives", return_value=found), \
+                mock.patch.object(recovery.imagesearch, "test_candidate", return_value=tested) as test, \
+                mock.patch.object(recovery.store, "save_image_suggestion") as save:
+            manager.suggest_images(incident, "failed to start", {}, decision, ["Problem: x"], [], "failed", "web x")
+        return incident, test, save
+
+    def found(self):
+        return {"status": "found", "wanted": "nginxx:1.25", "candidates": [dict(self.CANDIDATE)]}
+
+    def test_candidates_are_tested_saved_and_the_owner_is_told(self):
+        manager = self.manager()
+        incident, test, save = self.run_suggest(manager, self.found())
+
+        test.assert_called_once()
+        save.assert_called_once()
+        saved = save.call_args[0]
+        self.assertEqual((saved[0], saved[1]), ("web", "nginxx:1.25"))
+        self.assertTrue(saved[2][0]["test"]["passed"])
+        self.assertIsNotNone(incident.gave_up_at)
+        self.assertEqual(manager.sent[0][1]["container"], "web")
+        kind, lines = manager.sent[0][0][0], manager.sent[0][0][2]
+        self.assertEqual(kind, "cannot_recover")
+        self.assertTrue(any("nginx:1.25" in line and "91%" in line for line in lines))
+        self.assertTrue(any("only when you press Apply" in line for line in lines))
+
+    def test_monitor_only_mode_pulls_and_starts_nothing(self):
+        manager = self.manager(enabled=False)
+        _, test, save = self.run_suggest(manager, self.found())
+
+        test.assert_not_called()
+        save.assert_not_called()
+        self.assertEqual(len(manager.sent), 1)
+
+    def test_no_match_tells_the_owner_to_use_another_image(self):
+        manager = self.manager()
+        _, test, save = self.run_suggest(manager, {"status": "none", "wanted": "x", "candidates": []})
+
+        test.assert_not_called()
+        save.assert_not_called()
+        lines = " ".join(manager.sent[0][0][2])
+        self.assertIn("no similar image was found", lines)
+        self.assertIn("Use another image", lines)
+
+    def test_no_network_says_so(self):
+        manager = self.manager()
+        self.run_suggest(manager, {"status": "offline", "wanted": "x", "candidates": []})
+
+        self.assertIn("could not be reached", " ".join(manager.sent[0][0][2]))
+
+    def test_a_weak_match_keeps_its_note_in_the_alert(self):
+        manager = self.manager()
+        weak = dict(self.CANDIDATE, name_score=55, name_note="This is the nearest name, not the actual match.")
+        self.run_suggest(manager, {"status": "found", "wanted": "x", "candidates": [weak]})
+
+        self.assertIn("nearest name, not the actual match", " ".join(manager.sent[0][0][2]))
+
+    def test_a_failed_search_never_crashes_the_recovery(self):
+        manager = self.manager()
+        incident = recovery.Incident("web")
+        decision = {"action": "suggest_image", "reason": "r", "image": "nginxx"}
+        with mock.patch.object(recovery.imagesearch, "find_alternatives", side_effect=RuntimeError("boom")):
+            manager.suggest_images(incident, "failed to start", {}, decision, [], [], "failed", "t")
+
+        self.assertIn("cannot be pulled", " ".join(manager.sent[0][0][2]))

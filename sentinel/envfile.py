@@ -1,17 +1,6 @@
 """
-A tiny reader for ".env" files (standard library only).
-
-A .env file holds settings, one per line:
-
-    # a comment
-    WEBHOOK_URL=https://example.com/hook
-    export SENTINEL_STABLE_SECONDS="60"
-
-The settings are copied into the environment of the running program, so the
-rest of Sentinel reads them with os.environ like any other setting.
-
-A setting that is already set in the real environment is NOT replaced, so
-`export WEBHOOK_URL=...` in the terminal always wins over the file.
+A tiny reader for ".env" files (standard library only). Settings are copied into the environment,
+and a setting already set in the real environment is NOT replaced.
 """
 
 import os
@@ -27,7 +16,6 @@ def parse_line(line):
     if line == "" or line.startswith("#"):
         return None
 
-    # The "export " prefix is allowed, so the same file works with `source`.
     if line.startswith("export "):
         line = line[len("export "):].lstrip()
 
@@ -59,12 +47,8 @@ def is_valid_name(name):
 
 def load_default_files(data_dir, environ=None):
     """
-    Load the settings files DockerSentinel looks for, in this order:
-      1. ".env" in the folder the command was started from
-      2. ".env" in `data_dir` (the folder of the database), a fixed place that also
-         works when the program is installed and started from anywhere
-    A setting found earlier, or set in the real environment, is never replaced.
-    Returns the names of the settings that were loaded.
+    Load ".env" from the current folder, then from `data_dir` (the database folder). A setting found earlier
+    or set in the real environment is never replaced. Returns the names that were loaded.
     """
     loaded = []
     for path in (".env", os.path.join(data_dir, ".env")):
@@ -74,10 +58,8 @@ def load_default_files(data_dir, environ=None):
 
 def load_env_file(path=".env", environ=None):
     """
-    Reads the file and adds its settings to the environment.
-
-    Returns the names that were added. A missing or unreadable file is not
-    an error: it just returns an empty list, so Sentinel runs fine without one.
+    Read the file and add its settings to the environment. Returns the names added; a missing or
+    unreadable file is not an error.
     """
     if environ is None:
         environ = os.environ
@@ -98,7 +80,6 @@ def load_env_file(path=".env", environ=None):
 
         name, value = parsed
 
-        # The real environment wins over the file.
         if name in environ:
             continue
 

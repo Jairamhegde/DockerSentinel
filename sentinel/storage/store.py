@@ -1,24 +1,7 @@
 """
-Store.
-
-Saves every diagnosis in a small SQLite database file, so problems are
-remembered even after the container is removed or Sentinel restarts.
-
-Database file: ~/.docker-sentinel/sentinel.db
-(can be changed with the SENTINEL_DB environment variable)
-
-Tables:
-  diagnoses  one row per problem (a "ticket").
-             The same failure is never saved twice: a container + the time
-             it stopped + the trigger together are UNIQUE.
-  snapshots  one row per container run: its flattened settings and whether
-             that run was "candidate" (just started), "good" or "bad".
-             Used to answer "what changed since it last worked?".
-  outbox                         alerts waiting for the webhook
-
-The schema is versioned (MIGRATIONS below), old data can be pruned (prune) and the
-file can be copied while running (backup, check). Nothing is deleted unless
-the owner asks for it (retention setting, prune, truncate).
+Saves diagnoses, snapshots, actions, events and the webhook queue in one SQLite file (~/.docker-sentinel/sentinel.db,
+or SENTINEL_DB). The schema is versioned (MIGRATIONS), the file can be copied while running, and nothing is deleted
+unless the owner asks (retention setting, prune, truncate). See docs/database.md.
 """
 
 import json
@@ -29,11 +12,8 @@ from datetime import datetime, timedelta
 
 def default_data_dir():
     """
-    The folder where Sentinel keeps its files when nothing else is configured.
-
-    Linux and macOS keep the long-standing "~/.docker-sentinel". Windows uses the
-    per-user application data folder (%LOCALAPPDATA%\\DockerSentinel), which is
-    where Windows programs are expected to store their data.
+    The folder where Sentinel keeps its files: "~/.docker-sentinel" on Linux and macOS, the per-user application data
+    folder (LOCALAPPDATA, in a DockerSentinel subfolder) on Windows.
     """
     if os.name == "nt":
         base = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Local")
@@ -192,6 +172,23 @@ MIGRATIONS = [
         "DROP TABLE IF EXISTS users",
         "DROP TABLE IF EXISTS settings",
     ],
+    # 7: images Sentinel found near a name that could not be pulled (typo), with their
+    #    test results, for the developer to choose from on the "Source fixes" page.
+    [
+        """
+        CREATE TABLE IF NOT EXISTS image_suggestions (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            at          TEXT NOT NULL,
+            container   TEXT NOT NULL UNIQUE,
+            wrong_image TEXT NOT NULL,
+            candidates  TEXT NOT NULL,
+            reason      TEXT NOT NULL,
+            status      TEXT NOT NULL DEFAULT 'pending',
+            chosen      TEXT NOT NULL DEFAULT '',
+            folder      TEXT NOT NULL DEFAULT ''
+        )
+        """,
+    ],
 ]
 
 
@@ -204,13 +201,8 @@ def get_db_path():
 
 def connect():
     """
-    Open the database, creating the folder the first time and bringing the
-    schema up to date.
-
-    Settings that make it safe for several threads (watcher, interface,
-    recovery workers) to use it at the same time:
-      - WAL journal: readers do not block the writer, and the reverse
-      - busy timeout: wait up to 10 s for a lock instead of failing at once
+    Open the database (creating the folder and upgrading the schema). WAL journal and a 10 s busy timeout make it safe
+    for several threads (watcher, interface, recovery workers) to use it at the same time.
     """
     path = get_db_path()
     folder = os.path.dirname(path)
@@ -249,11 +241,8 @@ def schema_version(connection):
 
 def migrate(connection, path=None):
     """
-    Apply every migration the database has not had yet.
-
-    Each one runs in its own transaction, so a failure leaves the database
-    at the last complete version. Before changing a database that already
-    has data, a copy is saved next to it as "<file>.before-v<N>".
+    Apply every migration the database has not had yet, each in its own transaction. Before changing a database that
+    already has data, a copy is saved as "<file>.before-v<N>".
     """
     if schema_version(connection) >= len(MIGRATIONS):
         return
@@ -312,15 +301,8 @@ def retention_days():
 
 def prune(days=None, now=None):
     """
-    Delete old data so the database does not grow forever.
-
-      - diagnoses older than `days`
-      - candidate / bad snapshots older than `days`
-      - good snapshots older than `days`, EXCEPT the newest good one of each
-        app: that is what a rollback goes back to, however old it is
-
-    Returns how many rows were removed: {"diagnoses": n, "snapshots": n}.
-    days <= 0 means "keep everything".
+    Delete data older than `days`: diagnoses, candidate / bad snapshots, and good snapshots except the newest good one
+    of each app (the rollback target). Returns {"diagnoses": n, "snapshots": n}; days <= 0 keeps everything.
     """
     if days is None:
         days = retention_days()
@@ -336,6 +318,7 @@ def prune(days=None, now=None):
     diagnoses = connection.execute("DELETE FROM diagnoses WHERE detected_at < ?", (cutoff,)).rowcount
     connection.execute("DELETE FROM actions WHERE at < ?", (cutoff,))
     connection.execute("DELETE FROM corrections WHERE at < ?", (cutoff,))
+    connection.execute("DELETE FROM image_suggestions WHERE at < ?", (cutoff,))
     connection.execute("DELETE FROM events WHERE at < ?", (cutoff,))
     snapshots = connection.execute(
         """
@@ -364,16 +347,13 @@ def prune(days=None, now=None):
 
 def truncate(tickets=True, snapshots=True):
     """
-    Delete data on purpose (the only way to clear the database besides prune).
-    Ticket / snapshot numbering starts again from 1 for the cleared tables.
-    Clearing tickets also clears the recovery actions and the activity log.
-
-    Returns the number of rows removed per table.
+    Delete data on purpose. Numbering restarts from 1 for the cleared tables, and clearing tickets also clears the
+    recovery actions and the activity log. Returns the number of rows removed per table.
     """
     tables = []
     if tickets:
         # The recovery history and the activity log belong to the tickets.
-        tables += ["diagnoses", "actions", "events", "corrections", "outbox"]
+        tables += ["diagnoses", "actions", "events", "corrections", "image_suggestions", "outbox"]
     if snapshots:
         tables.append("snapshots")
 
@@ -453,7 +433,7 @@ def check():
     connection = connect()
 
     rows = {}
-    for table in ("diagnoses", "snapshots", "actions", "events", "corrections", "outbox"):
+    for table in ("diagnoses", "snapshots", "actions", "events", "corrections", "image_suggestions", "outbox"):
         rows[table] = connection.execute("SELECT COUNT(*) FROM " + table).fetchone()[0]
 
     path = get_db_path()
@@ -472,15 +452,8 @@ def check():
 
 def save_diagnosis(trigger, evidence, findings):
     """
-    Save one diagnosis.
-
-    Returns (ticket_id, is_new):
-      - ticket_id  the row id, shown to the user as the ticket number
-      - is_new     False if this exact failure was already saved before,
-                   so callers can print/notify only new problems
-
-    It first looks for an existing ticket. Only if there is none does it
-    insert, so ticket numbers stay continuous (#1, #2, #3 ...).
+    Save one diagnosis. Returns (ticket_id, is_new): is_new is False if this exact failure was already saved, so callers
+    notify only new problems. It looks for an existing ticket first, so ticket numbers stay continuous.
     """
     connection = connect()
 
@@ -582,13 +555,8 @@ def get_ticket(ticket_id):
 
 def save_action(container, action, result, attempt=0, detail=""):
     """
-    Record one thing Sentinel did (or decided) about a container.
-
-      action   restart, raise_memory, rollback, retry_pull, or "incident" for
-               an outcome that is not a playbook (recovered, gave up, ...)
-      result   ok, failed, recovered, gave_up or suggested
-      attempt  1, 2, 3 ... within the incident (0 when it does not apply)
-      detail   a short human readable sentence
+    Record one thing Sentinel did or decided about a container: the action (or "incident"), the result (ok, failed,
+    recovered, gave_up, suggested), the attempt number (0 if it does not apply) and a short sentence.
     """
     connection = connect()
     connection.execute(
@@ -654,6 +622,53 @@ def load_corrections(correction_id=None):
         item["old_command"] = json.loads(item["old_command"])
         item["new_command"] = json.loads(item["new_command"])
         item["applied"] = bool(item["applied"])
+        result.append(item)
+    return result
+
+
+def save_image_suggestion(container, wrong_image, candidates, reason, folder=""):
+    """
+    Remember the images found near a name that could not be pulled (one per
+    container, the newest wins). `candidates` holds names, scores and test
+    results only, never environment values. A folder the user already chose is kept.
+    """
+    connection = connect()
+    connection.execute(
+        "INSERT INTO image_suggestions (at, container, wrong_image, candidates, reason, folder) "
+        "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (container) DO UPDATE SET at = excluded.at, "
+        "wrong_image = excluded.wrong_image, candidates = excluded.candidates, reason = excluded.reason, "
+        "status = 'pending', chosen = ''",
+        (datetime.now().isoformat(timespec="seconds"), container, wrong_image, json.dumps(candidates),
+         reason[:1000], folder),
+    )
+    connection.commit()
+    connection.close()
+
+
+def update_image_suggestion(container, **values):
+    """Change status / chosen / folder of one container's image suggestion."""
+    allowed = [key for key in ("status", "chosen", "folder") if key in values]
+    connection = connect()
+    for key in allowed:
+        connection.execute("UPDATE image_suggestions SET " + key + " = ? WHERE container = ?",
+                           (values[key], container))
+    connection.commit()
+    connection.close()
+
+
+def load_image_suggestions(suggestion_id=None):
+    """Every image suggestion, newest first (or only the one with this id)."""
+    connection = connect()
+    if suggestion_id is None:
+        rows = connection.execute("SELECT * FROM image_suggestions ORDER BY at DESC, id DESC").fetchall()
+    else:
+        rows = connection.execute("SELECT * FROM image_suggestions WHERE id = ?", (suggestion_id,)).fetchall()
+    connection.close()
+
+    result = []
+    for row in rows:
+        item = dict(row)
+        item["candidates"] = json.loads(item["candidates"])
         result.append(item)
     return result
 
@@ -768,11 +783,8 @@ def load_events(limit=200, after_id=0):
 
 def save_snapshot(app_key, container_id, data):
     """
-    Save the settings of a container that just started, as a "candidate".
-
-    If this container already has a snapshot:
-      - "good" stays good (a restart does not undo that it worked)
-      - otherwise it becomes a fresh candidate again
+    Save the settings of a container that just started, as a "candidate". If it already has a snapshot, "good" stays
+    good (a restart does not undo that it worked); anything else becomes a fresh candidate.
     """
     connection = connect()
     now = datetime.now().isoformat(timespec="seconds")

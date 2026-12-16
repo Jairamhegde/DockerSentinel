@@ -1,11 +1,5 @@
-"""
-
 import isolate  # noqa: F401  (must come first: temporary database)
-Tests for the diagnosis rules (sentinel/diagnosis/rules.py).
-
-Run them with:   python3 -m unittest discover tests
-Docker is not needed: the rules only read a dictionary of evidence.
-"""
+"""Tests for the diagnosis rules (sentinel/diagnosis/rules.py): they only read a dictionary, no Docker."""
 
 import os
 import sys

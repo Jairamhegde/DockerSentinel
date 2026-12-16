@@ -1,19 +1,6 @@
-# DockerSentinel recovery: pull an image again, then start the container.
-# Used when the image could not be downloaded for a TEMPORARY reason: the
-# registry could not be reached (network, DNS, timeout) or it refused the
-# request because of a rate limit. Both usually go away after a short wait.
-#
-# The pull is tried up to 3 times with a pause in between. The container is
-# then started as it is (it is NOT re-created), like restart.yml does.
-#
-# The image to pull is always the one the container is configured with, never
-# a name read from logs, so a log line can never make Sentinel download
-# some other image.
-#
-# Variables (passed by Sentinel):
-#   container_name    name of the container
-#   container_image   current image ID, so the container is NOT re-created
-#   image_reference   the image name and tag the container was started with
+# DockerSentinel recovery: pull an image again (up to 3 tries) after a TEMPORARY failure, then start the container as it is.
+# The image is always the one the container is configured with, never a name read from logs.
+# Variables: container_name, container_image (image ID, so it is NOT re-created), image_reference (name and tag).
 - name: "DockerSentinel - pull image again"
   hosts: localhost
   connection: local

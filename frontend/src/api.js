@@ -27,10 +27,7 @@ export class ApiError extends Error {
   }
 }
 
-/**
- * Call the API. `body` (optional) is sent as JSON. Resolves with the decoded
- * JSON answer, or throws an ApiError. `signal` lets a caller cancel the call.
- */
+/** Call the API. `body` (optional) is sent as JSON; resolves with the decoded JSON or throws an ApiError. */
 export async function api(method, path, body, signal) {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS)

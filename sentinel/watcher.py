@@ -1,22 +1,7 @@
 """
-Watcher.
-
-The one object that runs the whole monitoring system: it starts the threads
-that watch Docker, diagnose problems, recover containers and send alerts, and
-it can stop and start them again at any time. Both "sentinel watch" (terminal)
-and "sentinel gui" (interface) use it, so they behave the same.
-
-Reliability rules:
-  - Every thread runs under supervise(): if it crashes (for example because the
-    Docker daemon restarted) it is started again after a short, growing pause.
-    One failing part never takes the others down, and Sentinel keeps trying
-    until Docker is back.
-  - A problem in one callback (a full disk, a bad container) is logged and
-    skipped; it never ends the event stream.
-  - stop() ends every thread cleanly (they all check one stop flag), so
-    monitoring can be switched off and on again without restarting the program.
-  - Everything that happens is also written to the activity log in the
-    database (store.save_event), which is what the interface shows.
+The one object that runs the whole monitoring system (used by both `sentinel watch` and `sentinel gui`).
+Every thread runs under supervise(): a crash (for example a Docker restart) is retried after a growing pause,
+one failing part never takes the others down, and stop() ends everything cleanly. All events go to the activity log.
 """
 
 import re
@@ -62,19 +47,14 @@ def exit_code_from_status(status):
 
 class Watcher:
     """
-    Runs the monitoring threads and reports what they are doing.
-
-    state is "stopped" or "running" (or "stopping" for a moment). Use
-    start() / stop() to change it and status() to read everything the
-    interface needs to show.
+    Runs the monitoring threads. state is "stopped", "running" or "stopping"; use start() / stop() to change it
+    and status() to read what the interface shows.
     """
 
     def __init__(self, printer=None, on_ticket=None, docker_factory=None):
         """
-        printer(text)     where messages go besides the activity log (the terminal)
-        on_ticket(...)    called with (ticket_id, time_text, trigger, evidence, findings)
-                          for every NEW problem, so the terminal can print a ticket
-        docker_factory()  makes a Docker client; replaced by a fake in tests
+        printer(text): where messages go besides the activity log. on_ticket(...): called for every NEW problem
+        (ticket_id, time_text, trigger, evidence, findings). docker_factory(): makes a Docker client (a fake in tests).
         """
         self.printer = printer or (lambda text: None)
         self.on_ticket = on_ticket
@@ -151,13 +131,8 @@ class Watcher:
 
     def start(self, recover=True):
         """
-        Start monitoring. recover=False is the read-only mode: problems are
-        diagnosed and reported but no container is ever changed.
-
-        Returns (ok, message). Starting while already running is not an error.
-        If Docker is not reachable yet, monitoring still starts and keeps
-        trying (status() shows docker_ok = False), so Sentinel can be started
-        before Docker is.
+        Start monitoring; recover=False is the read-only mode (diagnose and report, never change a container).
+        Returns (ok, message). Starting twice is not an error, and it keeps trying when Docker is not up yet.
         """
         with self.lock:
             if self.state == "running":

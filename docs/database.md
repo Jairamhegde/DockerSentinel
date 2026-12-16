@@ -19,6 +19,7 @@ Two groups of tables, with **no foreign keys** between them (see [Design decisio
  ───────────────                              ─────
  diagnoses   one row per failure (ticket)     outbox        alerts for the webhook
  snapshots   one row per container run        corrections   start commands that were fixed
+                                              image_suggestions  nearby images for a name that cannot be pulled
  actions     what recovery did (history)
  events      rolling activity log
 ```
@@ -133,6 +134,10 @@ This is the one **rolling** table: only the newest `MAX_EVENTS` (20 000) lines a
 ### `corrections` — start commands Sentinel fixed
 
 One row per container: the wrong and the corrected command, why, whether it was applied, the kept container and the source folder chosen for it.
+
+### `image_suggestions` — nearby images for a name that cannot be pulled
+
+One row per container: the wrong image name, the (at most two) real images Sentinel found with their name and tag scores, official flag, stars and sandbox test result (JSON, never environment values), the status (`pending` or `applied`), the image the owner chose and the source folder.
 
 ### `outbox` — webhook queue
 
