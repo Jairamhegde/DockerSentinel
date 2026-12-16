@@ -90,7 +90,6 @@ export default function Check({ param }) {
     })
   }
 
-  // The text in the Result card.
   let reason = 'Enter an image and run the check.'
   let detail = ''
   if (check) {
@@ -100,7 +99,6 @@ export default function Check({ param }) {
     if (check.state === 'error') detail = 'This is not a verdict about the image. Fix the problem above and run the check again.'
   }
 
-  // The text in the "next step" band.
   let nextTitle = 'Run a check to see the result'
   let nextNote = 'The check never changes your running containers.'
   if (check && check.state === 'running') { nextTitle = 'Check in progress'; nextNote = 'The test copy is removed when it ends.' }

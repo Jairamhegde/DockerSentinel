@@ -1,21 +1,7 @@
 """
-Automation (Ansible).
-
-Runs the recovery playbooks in sentinel/recovery/playbooks/ with `ansible-playbook`
-on this machine (connection: local), using the community.docker collection.
-
-    restart.yml        restart the container
-    raise_memory.yml   raise its memory limit and start it
-    rollback.yml       re-create it from the last good image
-    pull_retry.yml     pull its image again (after a temporary network or
-                       rate-limit error), then start it
-
-The functions that build the playbook variables are pure (they only read
-`docker inspect` dictionaries), so they can be tested without Docker.
-
-Playbook variables can contain environment values (passwords, API keys),
-so they are written to a private temporary file that is deleted right
-after the playbook has run, and never stored or printed.
+Runs the recovery playbooks in sentinel/recovery/playbooks/ (restart, raise_memory, rollback, pull_retry) with
+`ansible-playbook` on this machine. The variable builders are pure, so they test without Docker. Variables may hold
+secrets, so they go in a private temporary file that is deleted right after the run.
 """
 
 import json
@@ -57,13 +43,8 @@ def restart_vars(attrs):
 
 def pull_retry_vars(attrs):
     """
-    Variables for pull_retry.yml.
-
-    The image to pull is the name the container was started with (for
-    example "myapp:1.0"), read from `docker inspect`. It is deliberately
-    never taken from the logs. Raises ValueError when the container has no
-    pullable name (it was started from a bare image ID), so the caller can
-    report that instead of running a playbook that cannot work.
+    Variables for pull_retry.yml. The image is the name the container was started with (from `docker inspect`, never
+    from logs). Raises ValueError when it was started from a bare image ID, so there is no name to pull.
     """
     reference = (attrs.get("Config") or {}).get("Image") or ""
 
@@ -114,13 +95,9 @@ def format_mount(mount):
 
 def rollback_vars(attrs, current_image_config, good_image_id):
     """
-    Variables to re-create a container from an older image.
-
-    `current_image_config` is the Config section of the image the failing
-    container uses. A setting that is the same as that image's default
-    (CMD, ENTRYPOINT, ENV, WORKDIR, USER, labels) came from the new image,
-    not from the user, so it is left out: the old image's own default
-    applies again. Settings the user gave to `docker run` are kept.
+    Variables to re-create a container from an older image. A setting equal to the current image's default (CMD,
+    ENTRYPOINT, ENV, WORKDIR, USER) came from that image, not the user, so it is left out; what the user gave to
+    `docker run` is kept.
     """
     config = attrs["Config"]
     host = attrs["HostConfig"]

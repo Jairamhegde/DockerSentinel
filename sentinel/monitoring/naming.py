@@ -1,19 +1,7 @@
 """
-Names of containers that Sentinel itself creates or keeps.
-
-Two kinds exist, and the watchers must never treat them as "problems"
-(otherwise a kept failed container would raise a new failure ticket, and a
-test container that is meant to fail would trigger a repair):
-
-  <name>-failed-<YYYYmmdd-HHMMSS>[-N]       the old container Sentinel kept when it
-                                            rolled <name> back (for debugging)
-  <name>-previous-<YYYYmmdd-HHMMSS>[-N]     the container that "sentinel try-image --replace"
-                                            replaced with a new, tested image
-  <name>-sentinel-try-<YYYYmmdd-HHMMSS>[-N] a short-lived test container started by
-                                            "sentinel try-image"
-
-Only this exact shape counts, so an ordinary container called "my-failed-app"
-is still watched. Pure functions, no Docker.
+Names of containers Sentinel creates or keeps, which the watchers must never treat as problems:
+<name>-failed-<time> (kept failed container), <name>-previous-<time> (replaced by try-image --replace),
+<name>-sentinel-try-<time> (test container). Only this exact shape counts. Pure functions, no Docker.
 """
 
 import re

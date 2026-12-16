@@ -1,14 +1,7 @@
 """
-Collector.
-
-Everything that talks to Docker lives here:
-  - get_evidence()          collects state + logs of one container
-  - find_current_problems() checks all containers right now (one-off)
-  - watch_events()          waits for containers that crash while running
-  - scan_failed_starts()    finds containers that never managed to start
-
-Problems are handed to a callback function `on_problem(trigger, evidence)`,
-so this file does not decide what happens next (print, save, notify...).
+Everything that talks to Docker: get_evidence, find_current_problems (one-off), watch_events (crashes while
+running) and scan_failed_starts (containers that never started). Problems go to a callback
+`on_problem(trigger, evidence)`, so this file does not decide what happens next.
 """
 
 import posixpath
@@ -83,11 +76,8 @@ def list_files(client, container_id, directory):
 
 def get_evidence(client, container_id):
     """
-    Collect everything we know about one container.
-
-    Returns None if the container no longer exists (for example it was
-    started with --rm). Logs can fail to load while the container is
-    being removed, in that case we continue with empty logs.
+    Collect everything we know about one container. Returns None if it no longer exists (for example started
+    with --rm); logs that fail to load while it is being removed are left empty.
     """
     try:
         container = client.containers.get(container_id)
@@ -152,13 +142,7 @@ def evidence_from_event(event):
 
 
 def get_trigger(evidence):
-    """
-    Decide if a container is in a problem state, and name the problem.
-    Returns None when the container is fine.
-
-    Exit code 143 means it was stopped normally with 'docker stop',
-    so it is not treated as a problem.
-    """
+    """Name the problem a container is in, or None when it is fine. Exit code 143 (docker stop) is not a problem."""
     # Containers Sentinel made itself (a kept failed container, a test container
     # from "sentinel try-image") are never problems to repair.
     if naming.is_sentinel_made(evidence["name"]):
@@ -206,10 +190,8 @@ def find_current_problems(client):
 
 def event_trigger(event):
     """
-    Decide if a Docker event means something went wrong.
-
-    The "oom" event is handled separately in watch_events(), because it
-    can mean two different things (see handle_oom_event).
+    Decide if a Docker event means something went wrong. The "oom" event is handled in watch_events()
+    because it can mean two things (see handle_oom_event).
     """
     action = event["Action"]
     attributes = event["Actor"]["Attributes"]
@@ -228,15 +210,9 @@ def event_trigger(event):
 
 def handle_oom_event(client, event, on_problem):
     """
-    An "oom" event means the kernel killed a process for using too much memory.
-
-      - If it was the main process, the container dies and the "die" event
-        that follows reports it (with OOMKilled = True). Nothing to do here.
-      - If it was a child process (e.g. one web server worker), the container
-        KEEPS RUNNING and looks fine in `docker ps`. Only this event tells us.
-
-    We wait one second so Docker has time to stop the container if the
-    main process was killed, then check if it is still running.
+    An "oom" event means a process was killed for memory. If it was the main process the "die" event that follows
+    reports it; if it was a child (one web worker) the container keeps running and only this event tells us.
+    We wait one second, then check whether the container is still running.
     """
     time.sleep(1)
 
@@ -274,16 +250,9 @@ def close_when_stopped(stop, stream, finished):
 
 def watch_events(client, on_problem, on_start, on_exit, stop=None):
     """
-    Wait for Docker events until `stop` (a threading.Event) is set, or forever
-    when it is None.
-
-      start -> on_start(container_id)            (to save a snapshot)
-      die   -> on_exit(container_id, exit_code)  (to mark the snapshot good/bad)
-      crash or unhealthy -> on_problem(trigger, evidence)
-
-    Docker sends a "kill" event when a USER stops or kills a container
-    (docker stop, docker kill, docker rm -f). The "die" that follows is
-    then not a crash, so it is skipped.
+    Wait for Docker events until `stop` is set (forever if None): start -> on_start, die -> on_exit,
+    crash or unhealthy -> on_problem. A "kill" event means the USER stopped it (docker stop, kill, rm -f),
+    so the "die" that follows is skipped.
     """
     filters = {"type": "container"}
     killed_by_user = set()
@@ -358,14 +327,9 @@ def handle_one_event(client, event, killed_by_user, on_problem, on_start, on_exi
 
 def scan_failed_starts(on_problem, on_tick, stop=None):
     """
-    Every few seconds, look for containers that never managed to start.
-
-    Docker sends no event for these: they stay in the "created" state and
-    the reason is stored in State.Error. This runs in its own thread, so
-    it opens its own Docker connection.
-
-    on_tick(client) is called on every round, for other periodic work.
-    Returns when `stop` (a threading.Event) is set; runs forever when it is None.
+    Every few seconds look for containers that never started: Docker sends no event for them (state "created",
+    reason in State.Error). Runs in its own thread with its own connection; on_tick(client) is called every round,
+    and it returns when `stop` is set (runs forever if None).
     """
     client = docker.from_env()
 

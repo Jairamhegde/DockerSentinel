@@ -1,10 +1,5 @@
-# DockerSentinel recovery: restart a failed container.
-# Used when the failure looks temporary (a service it needs was not ready,
-# a failing health check, or nothing changed since the last good run).
-#
-# Variables (passed by Sentinel):
-#   container_name   name of the container
-#   container_image  current image ID, so the container is NOT re-created
+# DockerSentinel recovery: restart a container whose failure looks temporary.
+# Variables: container_name, container_image (image ID, so it is NOT re-created).
 - name: "DockerSentinel - restart container"
   hosts: localhost
   connection: local

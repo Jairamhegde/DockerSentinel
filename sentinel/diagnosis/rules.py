@@ -1,14 +1,6 @@
 """
-Diagnosis rules.
-
-Turns the evidence collected about a container into a list of findings.
-Each finding is a dictionary with:
-  - "cause"    what went wrong, in plain words
-  - "fix"      what the user should do about it
-  - "command"  an optional command to copy and paste ("" if none)
-
-This file only does logic - it never talks to Docker and never prints,
-so any front end (terminal, TUI, notifications) can reuse it.
+Diagnosis rules: turn the collected evidence into findings (dicts with "cause", "fix" and an optional "command").
+Pure logic: no Docker, no printing.
 """
 
 import difflib
@@ -18,11 +10,8 @@ import shlex
 
 def get_text(evidence):
     """
-    The container's logs and Docker's error message as one string, keeping
-    the original upper/lower case (variable names and image names are
-    case-sensitive, so they must not be lowercased).
-
-    Uses .get() so a missing or None field never breaks the diagnosis.
+    The logs plus Docker's error message as one string, keeping upper/lower case (variable and image names are
+    case-sensitive). Uses .get() so a missing or None field never breaks the diagnosis.
     """
     logs = evidence.get("logs") or ""
     error = evidence.get("error") or ""
@@ -74,9 +63,7 @@ def find_port(error):
     return pieces[-1]
 
 
-# ---------------------------------------------------------------------------
 # Missing or invalid environment variable
-# ---------------------------------------------------------------------------
 
 # One environment variable name, optionally wrapped in quotes or backticks.
 # The name itself is captured as group 1.
@@ -97,10 +84,8 @@ DATABASE_PASSWORD_VARIABLES = (
     "MARIADB_ROOT_PASSWORD",
 )
 
-# Each entry is (kind, regular expression, name must be UPPER_CASE).
-# Every expression has exactly one group: the variable name.
-# The "UPPER_CASE" flag is for loose patterns, where an all-capital name is
-# the evidence that the word really is an environment variable.
+# Each entry is (kind, regular expression, name must be UPPER_CASE); one group: the variable name.
+# UPPER_CASE is for loose patterns, where a capitalised name is the evidence it is a real variable.
 ENV_PATTERNS = [
     # "environment variable DATABASE_URL is not set" / "... is required"
     ("missing", re.compile(
@@ -159,13 +144,8 @@ def clean_variable_name(name):
 
 def find_env_problem(text):
     """
-    Looks for a missing or invalid environment variable in the logs and
-    in Docker's error message.
-
-    Returns None when there is no sign of one, otherwise a dictionary:
-      {"kind": "missing" or "invalid", "name": "DATABASE_URL" or ""}
-    "name" is empty when the log says there is a problem but not which
-    variable.
+    Look for a missing or invalid environment variable in the logs and Docker's error. Returns None or
+    {"kind": "missing" or "invalid", "name": "DATABASE_URL" or ""}; the name is empty when the log does not say which.
     """
     if not text:
         return None
@@ -176,20 +156,16 @@ def find_env_problem(text):
         for match in pattern.finditer(text):
             name = clean_variable_name(match.group(1))
 
-            # The sentence clearly says "an environment variable is not set"
-            # but the word after it was not a name (for example "environment
-            # variable is not set"). The problem is real, only the name is
-            # unknown. Loose patterns cannot make this claim, so they skip.
+            # The sentence says an environment variable is not set but the word after it was not a name,
+            # so the problem is real and only the name is unknown. Loose patterns cannot claim this.
             if name == "" and not needs_upper_case:
                 return {"kind": kind, "name": ""}
 
             if name == "":
                 continue
 
-            # A loose pattern (for example KeyError) is also used for
-            # ordinary dictionary errors. Only trust it when the name looks
-            # like an environment variable (ALL CAPITALS), or the traceback
-            # mentions "environ" (os.environ["X"] raised it).
+            # A loose pattern (for example KeyError) also matches ordinary dictionary errors: trust it only when
+            # the name is ALL CAPITALS or the traceback mentions "environ" (os.environ["X"] raised it).
             if needs_upper_case and not (name.isupper() or has_environ):
                 continue
 
@@ -252,9 +228,7 @@ def check_environment(evidence):
     return [make_finding(cause, fix, command)]
 
 
-# ---------------------------------------------------------------------------
 # Image pull failure
-# ---------------------------------------------------------------------------
 
 # Where Docker prints the image name inside a pull error. Group 1 is the name.
 IMAGE_NAME_PATTERNS = [
@@ -300,25 +274,14 @@ RETRYABLE_PULL_KINDS = ("network", "rate_limit")
 
 def find_pull_failure(text, default_image=""):
     """
-    Looks for a failed image pull in Docker's error message or the logs.
-
-    Returns None if there is no sign of one, otherwise a dictionary:
-      {"kind": one of the kinds below, "image": "nginx:latestt" or default_image}
-
-      rate_limit   the registry says too many pulls ("toomanyrequests")
-      platform     the image has no version for this CPU ("no matching manifest")
-      tag_missing  the image exists but the tag does not ("manifest unknown")
-      denied       login required or wrong login ("unauthorized", "denied")
-      not_found    wrong image name, or a private image ("pull access denied ...")
-      network      the registry could not be reached
-      unknown      a pull error without a recognised reason
+    Look for a failed image pull in Docker's error or the logs. Returns None or {"kind", "image"}. Kinds: rate_limit,
+    platform (no build for this CPU), tag_missing, denied (login), not_found (wrong name or private), network, unknown.
     """
     if not text:
         return None
 
     lowered = text.lower()
 
-    # Is this message about pulling an image at all?
     if not any(word in lowered for word in PULL_CONTEXT):
         return None
 
@@ -675,11 +638,8 @@ MAX_LOG_LINE = 200
 
 def last_log_line(logs):
     """
-    The last line of the logs that has any text, without colour codes and
-    shortened if it is very long. Returns "" when there is nothing to show.
-
-    When an app stops with a general error, its last line is usually the
-    error message itself, so it is the best clue we can give.
+    The last log line that has text, without colour codes and shortened if long. When an app stops with a general
+    error this is usually the error message itself. Returns "" when there is nothing to show.
     """
     if not logs:
         return ""
@@ -700,14 +660,8 @@ def last_log_line(logs):
 
 def check_general_exit(evidence):
     """
-    Exit codes 1 and 2 are very common and say little. They are only used
-    when no better explanation was found, so the finding is marked "generic":
-    it is dropped as soon as something more specific is known (for example
-    a change since the last good run).
-
-      1   the app hit an error and quit - the general "something went wrong"
-      2   the app was used wrongly: bad arguments or a syntax error
-          (shell scripts and Python command-line tools use it for this)
+    Exit codes 1 and 2 say little, so their finding is marked "generic" and dropped as soon as something more
+    specific is known. 1 = the app hit an error and quit; 2 = it was used wrongly (bad arguments, syntax error).
     """
     exit_code = evidence["exit_code"]
 

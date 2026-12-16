@@ -220,6 +220,144 @@ class CorrectionListTests(ApiTestCase):
         self.assertEqual(self.listed("2999-01-01T00:00:00", applied=1), 1)
 
 
+class ImageSuggestionTests(ApiTestCase):
+    CANDIDATE = {"image": "nginx:1.25", "name": "nginx", "official": True, "stars": 1, "name_score": 91,
+                 "name_note": "", "tag": "1.25", "tag_score": 100, "tag_note": "", "tag_changed": False,
+                 "major_change": False, "test": {"passed": True, "reason": "ok", "network": True}}
+
+    def setUp(self):
+        super().setUp()
+        store.save_image_suggestion("web", "nginxx:1.25", [dict(self.CANDIDATE)], "why")
+        self.id = store.load_image_suggestions()[0]["id"]
+
+    def wait_for_job(self):
+        for _ in range(100):
+            job = self.request("GET", "/api/image-suggestions/" + str(self.id))[2]["suggestion"]["job"]
+            if job and job["state"] != "running":
+                return job
+            time.sleep(0.05)
+        self.fail("the job never finished")
+
+    def test_listing_shows_the_candidates_and_their_test(self):
+        _, _, payload = self.request("GET", "/api/image-suggestions")
+        item = payload["suggestions"][0]
+        self.assertEqual((item["container"], item["wrong"], item["status"]), ("web", "nginxx:1.25", "pending"))
+        self.assertEqual(item["candidates"][0]["image"], "nginx:1.25")
+        self.assertTrue(item["candidates"][0]["test"]["passed"])
+
+    def test_detail_shows_the_file_change_once_a_folder_is_chosen(self):
+        project = os.path.join(self.folder.name, "project")
+        os.mkdir(project)
+        with open(os.path.join(project, "compose.yaml"), "w") as handle:
+            handle.write("services:\n  web:\n    image: nginxx:1.25\n")
+        self.assertEqual(self.request("POST", "/api/image-suggestions/" + str(self.id) + "/folder",
+                                      {"folder": project})[0], 200)
+        _, _, payload = self.request("GET", "/api/image-suggestions/" + str(self.id))
+        file = payload["suggestion"]["candidates"][0]["files"][0]
+        self.assertEqual(file["changes"][0]["after"], "    image: nginx:1.25")
+
+    def test_a_missing_suggestion_is_a_404(self):
+        self.assertEqual(self.request("GET", "/api/image-suggestions/999")[0], 404)
+
+    def test_choosing_needs_confirmation_and_a_suggested_image(self):
+        path = "/api/image-suggestions/" + str(self.id) + "/choose"
+        self.assertEqual(self.request("POST", path, {"image": "nginx:1.25"})[0], 400)
+        self.assertEqual(self.request("POST", path, {"image": "evil:1", "confirm": True})[0], 400)
+        self.assertEqual(self.request("POST", path, {"image": "nginx:1.25", "confirm": True, "file": "x"})[0], 400)
+
+    def test_choosing_applies_the_image_and_marks_it_done(self):
+        with mock.patch("sentinel.interface.api.sourcefix.apply_image_fix", return_value="Used nginx:1.25") as apply:
+            status, _, _ = self.request("POST", "/api/image-suggestions/" + str(self.id) + "/choose",
+                                        {"image": "nginx:1.25", "confirm": True})
+            job = self.wait_for_job()
+        self.assertEqual(status, 202)
+        self.assertEqual(job, {"state": "done", "message": "Used nginx:1.25"})
+        self.assertEqual(apply.call_args[0][1:4], ("web", "nginxx:1.25", "nginx:1.25"))
+        item = store.load_image_suggestions()[0]
+        self.assertEqual((item["status"], item["chosen"]), ("applied", "nginx:1.25"))
+
+    def test_a_failed_change_is_reported_and_stays_pending(self):
+        error = sourcefix_error("the test failed")
+        with mock.patch("sentinel.interface.api.sourcefix.apply_image_fix", side_effect=error):
+            self.request("POST", "/api/image-suggestions/" + str(self.id) + "/choose",
+                         {"image": "nginx:1.25", "confirm": True})
+            job = self.wait_for_job()
+        self.assertEqual(job["state"], "failed")
+        self.assertEqual(store.load_image_suggestions()[0]["status"], "pending")
+
+
+class SourceCheckApiTests(ApiTestCase):
+    CANDIDATE = {"image": "python:3", "name": "python", "official": True, "stars": 1, "name_score": 91,
+                 "name_note": "", "tag": "3", "tag_score": 100, "tag_note": "", "tag_changed": False,
+                 "major_change": False}
+
+    def setUp(self):
+        super().setUp()
+        self.project = os.path.join(self.folder.name, "project")
+        os.mkdir(self.project)
+        with open(os.path.join(self.project, "Dockerfile"), "w") as handle:
+            handle.write("FROM pyhon:3\nRUN x\n")
+
+    def run_check(self, results=None):
+        results = results if results is not None else [{
+            "image": "pyhon:3", "status": "missing", "search": "found", "candidates": [dict(self.CANDIDATE)],
+            "where": [{"file": "Dockerfile", "line": 1, "hash": "h", "kind": "FROM"}]}]
+        with mock.patch("sentinel.interface.api.sourcecheck.check_images", return_value=results) as check:
+            status, _, payload = self.request("POST", "/api/source-check", {"folder": self.project})
+            check_id = payload["check"]["id"] if status == 202 else None
+            job = None
+            for _ in range(100):
+                if check_id:
+                    job = self.request("GET", "/api/source-check/" + check_id)[2]["check"]
+                    if job["state"] != "running":
+                        break
+                time.sleep(0.05)
+        return status, check_id, job, check
+
+    def test_a_check_lists_the_missing_image_with_its_candidates(self):
+        status, _, job, check = self.run_check()
+
+        self.assertEqual(status, 202)
+        self.assertEqual(job["state"], "done")
+        self.assertEqual(job["found"], 1)
+        self.assertEqual(job["results"][0]["candidates"][0]["image"], "python:3")
+        self.assertTrue(check.call_args[1]["test"])
+
+    def test_the_folder_must_hold_a_dockerfile_or_compose_file(self):
+        self.assertEqual(self.request("POST", "/api/source-check", {"folder": self.folder.name})[0], 400)
+        self.assertEqual(self.request("POST", "/api/source-check", {"folder": "relative"})[0], 400)
+        self.assertEqual(self.request("POST", "/api/source-check", {"folder": self.project, "test": "yes"})[0], 400)
+
+    def test_choosing_changes_the_line_and_keeps_a_backup(self):
+        _, check_id, _, _ = self.run_check()
+        status, _, payload = self.request("POST", "/api/source-check/" + check_id + "/choose",
+                                          {"image": "pyhon:3", "to": "python:3", "confirm": True})
+
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["changed"], 1)
+        with open(os.path.join(self.project, "Dockerfile")) as handle:
+            self.assertEqual(handle.read(), "FROM python:3\nRUN x\n")
+        self.assertEqual(payload["check"]["results"][0]["changed_to"], "python:3")
+
+    def test_choosing_needs_confirmation_and_a_suggested_image(self):
+        _, check_id, _, _ = self.run_check()
+        path = "/api/source-check/" + check_id + "/choose"
+        self.assertEqual(self.request("POST", path, {"image": "pyhon:3", "to": "python:3"})[0], 400)
+        self.assertEqual(self.request("POST", path, {"image": "pyhon:3", "to": "evil:1", "confirm": True})[0], 400)
+        self.assertEqual(self.request("POST", path, {"image": "alpine", "to": "x", "confirm": True})[0], 400)
+        with open(os.path.join(self.project, "Dockerfile")) as handle:
+            self.assertEqual(handle.read(), "FROM pyhon:3\nRUN x\n")
+
+    def test_an_unknown_check_is_a_404(self):
+        self.assertEqual(self.request("GET", "/api/source-check/abc123")[0], 404)
+
+
+def sourcefix_error(text):
+    """A SourceError, as the real change raises it."""
+    from sentinel.recovery import sourcefix
+    return sourcefix.SourceError(text)
+
+
 class HistoryTests(ApiTestCase):
     def save_ticket(self):
         evidence = {"id": "c1", "name": "web", "image": "img", "exit_code": 1, "oom_killed": False,

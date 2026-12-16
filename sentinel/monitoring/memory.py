@@ -1,20 +1,7 @@
 """
-Memory leak detection.
-
-A memory leak does not crash a container at once: its memory use just
-keeps growing until it hits the limit and is killed. Sentinel samples the
-memory of every running container and warns BEFORE that happens.
-
-A container "looks like it is leaking" when, over the last WINDOW samples:
-  - memory went up in almost every sample (at least RISING_SHARE of them)
-  - it grew by at least MIN_GROWTH (20%) in total
-  - and it is getting close to its limit (at least NEAR_LIMIT = 70%),
-    or, without a limit, it grew by at least NO_LIMIT_GROWTH (50%)
-
-With the default 30 s interval and 10 samples, that is a steady rise over
-about 5 minutes. A warning is sent at most once per COOLDOWN per container.
-
-The interval can be changed with SENTINEL_MEMORY_INTERVAL (seconds).
+Memory leak detection: warns BEFORE a growing container is killed. It looks like a leak when, over the last
+WINDOW samples, memory rose in almost every one, grew by MIN_GROWTH (20%) and is near its limit (70%) or, with no
+limit, grew by 50%. At most one warning per COOLDOWN per container; SENTINEL_MEMORY_INTERVAL sets the interval.
 """
 
 import os

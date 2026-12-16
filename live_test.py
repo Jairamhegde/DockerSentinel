@@ -1,21 +1,8 @@
 #!/usr/bin/env python3
 """
-DockerSentinel live test.
-
-Runs the whole workflow for real, with no manual steps:
-
-    1. checks the prerequisites (Docker, Ansible, community.docker)
-    2. starts `sentinel watch` in the background
-    3. creates containers, breaks them on purpose, and waits for Sentinel to
-       diagnose, recover them with Ansible and send the notifications
-    4. prints a PASS / FAIL summary and removes everything it created
-
-    python3 live_test.py                       all scenarios (about 4 minutes)
-    python3 live_test.py restart rollback      only some scenarios
-    python3 live_test.py --list                show the scenarios
-    python3 live_test.py --keep                do not remove containers at the end
-
-Set WEBHOOK_URL to also receive the alerts on your webhook.
+DockerSentinel live test: starts `sentinel watch`, creates containers, breaks them on purpose and checks that Sentinel
+diagnoses, recovers and notifies, then prints PASS / FAIL and cleans up. `python3 live_test.py [scenario ...]`,
+`--list` shows the scenarios, `--keep` keeps the containers. Set WEBHOOK_URL to also test the webhook.
 """
 
 import io
@@ -48,9 +35,7 @@ def step(text):
     say(BOLD + "\n== " + text + RESET)
 
 
-# ---------------------------------------------------------------------------
 # prerequisites
-# ---------------------------------------------------------------------------
 
 def check_prerequisites():
     step("Checking prerequisites")
@@ -100,9 +85,7 @@ def check_prerequisites():
     return client
 
 
-# ---------------------------------------------------------------------------
 # Sentinel running in the background
-# ---------------------------------------------------------------------------
 
 class SentinelProcess:
     """
@@ -174,9 +157,7 @@ class SentinelProcess:
             self.log.close()
 
 
-# ---------------------------------------------------------------------------
 # helpers
-# ---------------------------------------------------------------------------
 
 class Scenario:
     def __init__(self, client, sentinel):
@@ -243,9 +224,7 @@ def wait_good_run(app_key, timeout=45):
     return False
 
 
-# ---------------------------------------------------------------------------
 # scenarios
-# ---------------------------------------------------------------------------
 
 def scenario_restart(s):
     """Temporary failure: 'connection refused' once, then it works -> restart."""
@@ -358,9 +337,7 @@ SCENARIOS = [
 ]
 
 
-# ---------------------------------------------------------------------------
 # main
-# ---------------------------------------------------------------------------
 
 def cleanup(client):
     step("Cleaning up")

@@ -1,24 +1,7 @@
 """
-Ticket printer.
-
-Draws one diagnosis as a "ticket" in the terminal:
-
-    ╭─ #12  CRASHED ─────────────────────────────── 14:32:05 ─╮
-    │ test-oom  ·  alpine  ·  exit 137                         │
-    ├──────────────────────────────────────────────────────────┤
-    │ ✖ PROBLEM                                                │
-    │   The container used more memory than it is allowed...   │
-    │ ✔ SOLUTION                                               │
-    │   Give it more memory with --memory ...                  │
-    │   $ docker ...                                           │
-    ├──────────────────────────────────────────────────────────┤
-    │ LAST LOGS                                                │
-    │   ...                                                    │
-    ╰──────────────────────────────────────────────────────────╯
-
-Uses only plain Python: box-drawing characters and terminal color codes.
-Colors are switched off when the output is not a terminal (for example
-when redirected to a file) or when the NO_COLOR environment variable is set.
+Ticket printer: draws one diagnosis as a box in the terminal (problem, solution, last logs).
+Plain Python only (box-drawing characters and colour codes); colours are off when the output is not a terminal
+or NO_COLOR is set.
 """
 
 import os
@@ -72,11 +55,8 @@ def trigger_color(trigger):
 
 class Ticket:
     """
-    Collects the lines of one ticket, then prints them inside a box.
-
-    The padding of each line is calculated from the plain text, and the
-    color is added afterwards. Otherwise the invisible color codes would
-    be counted as characters and the right border would be misaligned.
+    Collects the lines of one ticket, then prints them in a box. Padding is calculated from the plain text and
+    colour is added afterwards, so the invisible colour codes do not misalign the right border.
     """
 
     def __init__(self):

@@ -1,24 +1,7 @@
 """
-Keep the failed container instead of deleting it.
-
-A rollback re-creates the container from the last good image. Ansible's
-"recreate" would DELETE the failed one, and with it the only copy of its
-filesystem and its logs. Before a rollback this module renames the failed
-container to "<name>-failed-<time>" (and stops it) so a person can still look
-inside:
-
-    docker logs web-failed-20261206-101530
-    docker cp web-failed-20261206-101530:/app/error.log .
-
-Safety rules:
-  - It never blocks a recovery: every problem is returned as a message, not raised.
-  - The kept container is stopped and its restart policy set to "no", so Docker
-    can never start it again by itself (after a reboot, for example).
-  - Containers managed by Docker Compose are not renamed: their labels would make
-    "docker compose" think the old container still belongs to the service.
-  - Only the newest KEEP_ARCHIVED kept containers of one app are retained; older
-    ones (made by Sentinel, recognised by their exact name) are removed.
-  - If the rollback itself fails, restore() puts the container back as it was.
+Keep the failed container instead of deleting it: before a rollback it is stopped and renamed "<name>-failed-<time>"
+so its filesystem and logs can still be inspected. Never blocks a recovery (problems come back as messages), Compose
+containers are not renamed, only the newest KEEP_ARCHIVED are kept, and restore() undoes it if the rollback fails.
 """
 
 from sentinel.monitoring import naming
@@ -38,14 +21,8 @@ def is_compose_managed(attrs):
 
 def archive_container(client, name, now=None, keep=KEEP_ARCHIVED, marker="failed"):
     """
-    Stop the container `name` and rename it so it is kept (marker "failed": for
-    debugging after a rollback; marker "previous": the container that was
-    replaced by a new image).
-
-    Returns (kept, message). `kept` is a dictionary
-    {"name": new name, "original": name, "policy": its old restart policy}
-    or None when it was not kept; `message` says why in plain words.
-    Never raises.
+    Stop the container `name` and rename it (marker "failed": kept after a rollback; "previous": replaced by a new image).
+    Returns (kept, message): kept is {"name", "original", "policy"} or None when not kept. Never raises.
     """
     try:
         container = client.containers.get(name)

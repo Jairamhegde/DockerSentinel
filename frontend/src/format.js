@@ -69,10 +69,7 @@ export function resultLabel(code) {
   return RESULTS[code] || sentence(String(code || '').replace(/_/g, ' '))
 }
 
-/**
- * The heading of one row in a report's "recovery steps": the action for a normal row,
- * and plainer words for the two rows that only record how it ended.
- */
+/** The heading of one row in a report's "recovery steps": the action, or plainer words for the rows that record how it ended. */
 export function stepTitle(step) {
   if (step.result === 'recovered') return 'Recovery confirmed'
   if (step.result === 'gave_up') return 'Alert for manual fix'
@@ -99,11 +96,8 @@ export function resultTone(code) {
 // -- which problem a container has now ----------------------------------------
 
 /**
- * Pick what the Containers page should show for one container: { ticket, step }.
- *   ticket    the newest problem saved for it (or null)
- *   actions   recovery actions, newest first
- * An action only counts when it was recorded for this problem (not before it).
- * A problem is over, and both are null, once a later run worked without Sentinel's help.
+ * What the Containers page shows for one container: { ticket, step } (the newest problem and its recovery action).
+ * An action counts only if it was recorded for this problem; both are null once a later run worked without help.
  */
 export function currentProblem(container, ticket, actions) {
   const step = actions.find((entry) => entry.container === container.name && (!ticket || entry.at >= ticket.detected_at)) || null
@@ -125,13 +119,8 @@ export function correctionFor(ticket, corrections) {
 const RECOVERY_WINDOW_SECONDS = 120
 
 /**
- * Decide the lamp of one container: { tone: run | fail | fix | idle, lamp: word }.
- *   container  one row of /api/containers
- *   ticket     the newest problem saved for it (or null)
- *   step       the newest recovery action for it (or null)
- *   nowMs      the current time in milliseconds
- * A running container that was just repaired shows "Recovering" until it has
- * proved itself; a stopped container is only "Failed" when it did not exit cleanly.
+ * The lamp of one container: { tone: run | fail | fix | idle, lamp: word }, from its row, newest ticket, newest step and the time.
+ * A just-repaired container shows "Recovering" until it proves itself; a stopped one is "Failed" only if it did not exit cleanly.
  */
 export function containerTone(container, ticket, step, nowMs) {
   const state = container.state || ''
@@ -166,9 +155,8 @@ export function containerTone(container, ticket, step, nowMs) {
 // -- the "what changed" table of a recovery report -----------------------------
 
 /**
- * Turn one sentence of a ticket's change list into a table row
- * { item, before, now }. Sentences that do not fit the known shapes become a
- * plain row: { item: 'Change', before: '', now: <the sentence> }.
+ * Turn one sentence of a ticket's change list into a table row { item, before, now };
+ * a sentence of an unknown shape becomes { item: 'Change', before: '', now: <the sentence> }.
  */
 export function parseChange(line) {
   const text = String(line || '').trim()
@@ -187,11 +175,7 @@ export function parseChange(line) {
   return { item: 'Change', before: '', now: text }
 }
 
-/**
- * Split a ticket's findings into the "what changed" finding (the one that has a
- * list of changes) and the others (the diagnosis).
- * Returns { change: finding | null, others: [findings] }.
- */
+/** Split a ticket's findings into the "what changed" finding (the one with a list of changes) and the others: { change, others }. */
 export function splitFindings(findings) {
   const list = Array.isArray(findings) ? findings : []
   const change = list.find((item) => Array.isArray(item.details) && item.details.length > 0 && /^It worked at /.test(item.cause)) || null

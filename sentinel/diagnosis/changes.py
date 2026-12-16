@@ -1,15 +1,7 @@
 """
-"What changed since it last worked?"
-
-The algorithm, in five steps:
-  1. app_key()  - recognise the same app across runs (container IDs change every run)
-  2. flatten()  - turn `docker inspect` JSON (+ the image's Dockerfile steps)
-                  into simple key -> value pairs
-  3. compare()  - diff the last good snapshot against the failing one
-  4. rank()     - score each change, so the most likely cause comes first
-  5. explain()  - turn the ranked changes into a finding for the ticket
-
-This file is pure logic: it never talks to Docker or the database.
+"What changed since it last worked?" in five steps: app_key (same app across runs), flatten (inspect JSON to
+key/value pairs), compare (diff against the last good run), rank (score each change), explain (the finding).
+Pure logic: no Docker, no database.
 """
 
 import hashlib
@@ -50,12 +42,8 @@ def image_without_tag(image):
 
 def app_key(attrs):
     """
-    Step 1: a name for "the same app" that stays the same between runs.
-
-      1. Compose project + service, e.g. "shop/api"
-      2. The container name, if the user chose it
-      3. The image name without tag, if Docker made up a random name
-         (like "fervent_sutherland"), because that name is new every run
+    Step 1: a stable name for "the same app": Compose "project/service", else the container name, else the
+    image name without tag (when Docker made up a random container name, which is new every run).
     """
     labels = attrs["Config"]["Labels"]
     if labels is None:
@@ -95,10 +83,8 @@ def format_bytes(number):
 
 def clean_step(created_by):
     """
-    Docker's build history writes Dockerfile steps in a raw form:
-      'RUN /bin/sh -c pip install flask # buildkit'   -> 'RUN pip install flask'
-      'COPY app.py . # buildkit'                      -> 'COPY app.py .'
-      '/bin/sh -c #(nop)  EXPOSE 80'  (older builder) -> 'EXPOSE 80'
+    Turn a raw Dockerfile step from Docker's build history into plain form:
+    'RUN /bin/sh -c pip install flask # buildkit' -> 'RUN pip install flask'; '/bin/sh -c #(nop)  EXPOSE 80' -> 'EXPOSE 80'.
     """
     text = created_by.strip()
 
@@ -118,19 +104,9 @@ def clean_step(created_by):
 
 def build_steps(history, layers):
     """
-    Turn the image's build history into snapshot keys, one per Dockerfile step:
-
-        "build: COPY app.py ."  ->  fingerprint of the files that step added
-
-    history - from Docker, NEWEST step first. Each entry has CreatedBy and Size.
-    layers  - the image's file layers, OLDEST first.
-
-    Every step with Size > 0 created one file layer, in the same order, so
-    the n-th such step belongs to the n-th layer. If the counts do not match,
-    the fingerprints are left as "?" and only the step text is compared.
-
-    Steps already covered by the container settings (ENV, CMD, USER, ...)
-    are skipped, so they are not reported twice.
+    Turn the image history (NEWEST first) and layers (OLDEST first) into "build: <step>" keys with a fingerprint of the
+    files each step added: the n-th step with Size > 0 owns the n-th layer. If the counts differ the fingerprints
+    stay "?". Steps already covered by container settings (ENV, CMD, USER ...) are skipped.
     """
     oldest_first = list(reversed(history))
 
@@ -169,14 +145,8 @@ def build_steps(history, layers):
 
 def flatten(attrs, build=None):
     """
-    Step 2: turn the nested `docker inspect` JSON into flat key -> value pairs.
-
-      Config.Env ["DEBUG=false"]                  -> env.DEBUG     = hash:...
-      HostConfig.PortBindings {"80/tcp": [8080]}  -> port.80/tcp   = 8080
-      Mounts [{Destination: /data, Source: ...}]  -> mount./data   = /home/...
-
-    Things that change on every run (container ID, IP address, hostname,
-    creation time) are left out, otherwise every run would look different.
+    Step 2: flatten the nested `docker inspect` JSON into key -> value pairs (env.DEBUG = hash, port.80/tcp = 8080,
+    mount./data = ...). Values that change on every run (ID, IP, hostname, creation time) are left out.
     """
     config = attrs["Config"]
     host = attrs["HostConfig"]
@@ -243,12 +213,7 @@ def flatten(attrs, build=None):
 
 
 def compare(good, bad):
-    """
-    Step 3: diff two flat snapshots. There are only three kinds of change:
-      removed - key was in the good run, missing now
-      changed - key in both, different value
-      added   - key is new
-    """
+    """Step 3: diff two flat snapshots. Each change is removed (gone now), changed (different value) or added (new)."""
     differences = []
     good = {key: value for key, value in good.items() if not key.startswith("_")}
     bad = {key: value for key, value in bad.items() if not key.startswith("_")}
@@ -474,14 +439,9 @@ def suggest_fix(difference):
 
 def remove_rebuild_noise(differences):
     """
-    When one Dockerfile step changes, Docker rebuilds every step after it,
-    so those later steps produce new files too. Only the FIRST change is
-    the real cause, so the later ones are dropped:
-
-      - if steps were added/removed, all "same step, different files"
-        entries are dropped (the added/removed step explains them)
-      - otherwise only the first "different files" step is kept
-      - "image rebuilt" is dropped when a Dockerfile step explains it
+    Docker rebuilds every step after a changed one, so only the FIRST change is the cause. If steps were added or removed
+    the "same step, different files" entries are dropped; otherwise only the first is kept. "image rebuilt" is dropped
+    when a Dockerfile step explains it.
     """
     step_added_or_removed = False
 

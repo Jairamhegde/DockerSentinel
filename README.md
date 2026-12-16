@@ -19,8 +19,9 @@ sentinel gui                      # opens the interface in your browser
 1. Run `sentinel gui` and keep that terminal open. It opens your browser with a private link (only your computer can reach it). Always use that link: the plain address does not work.
 2. On the **Home** page choose **Monitor only** (diagnose and alert, never change a container) or **Monitor + recover** (also fixes safe failures), and click **Start**.
 3. Click any container to see what went wrong, what changed since it last worked, and the recovery report.
-4. If Sentinel fixed a broken start command, **Source fixes** shows the line in your Dockerfile to change, and can change and rebuild it for you.
-5. Before deploying a new image, open **Pre-deploy check** and test it.
+4. To catch a wrong image name before you build (`FROM pyhon:3`), use **Source fixes → Check my image names**, or `sentinel build` / `sentinel check-source` in the terminal. Sentinel finds the nearest real images, tests them in a sandbox and lets you choose.
+5. If Sentinel fixed a broken start command, **Source fixes** shows the line in your Dockerfile to change, and can change and rebuild it for you.
+6. Before deploying a new image, open **Pre-deploy check** and test it.
 
 No `.env` file and no virtual environment are needed for this. Monitoring stops when you close the `sentinel gui` terminal.
 
@@ -46,7 +47,7 @@ Docker only says `Exited (1) 3 seconds ago`. Sentinel answers the real question:
 
 1. **Detects** failures: crashes, out-of-memory kills, failed starts, unhealthy checks, crash loops, memory leaks.
 2. **Diagnoses** them: explains how it failed and ranks what changed (env vars, ports, mounts, command, Dockerfile steps) since the last good run.
-3. **Recovers** (Ansible): restart, raise the memory limit, pull the image again, roll back to the last good image, or put back a start command that worked before (tested on a copy first; a spelling guess is only reported). Cases that need a human are only reported.
+3. **Recovers** (Ansible): restart, raise the memory limit, pull the image again, roll back to the last good image, or put back a start command that worked before (tested on a copy first; a spelling guess is only reported). A wrong image name or tag in your Dockerfile gets suggestions you choose from (`sentinel build`). Other cases that need a human are only reported.
 4. **Notifies** you: a desktop pop-up (Linux) and an optional webhook, queued so nothing is lost in a restart.
 
 ## Install
@@ -91,6 +92,8 @@ sentinel gui                   # graphical interface in your browser (no termina
 |---|---|
 | `sentinel notify-test` | Send a test pop-up and a test webhook message |
 | `sentinel gui [--start] [--no-recover] [--port N] [--no-browser]` | The graphical interface |
+| `sentinel build [docker build options] FOLDER` | `docker build` that offers a fix when an image in the Dockerfile does not exist (for example `FROM pyhon`) |
+| `sentinel check-source [FOLDER]` | Check the image names in your Dockerfile and compose files before building |
 | `sentinel try-image IMAGE --container NAME [--replace]` | Test a new image next to the running container before using it ([details](sentinel/WHAT_IT_HANDLES.md)) |
 | `sentinel db check` / `backup` / `prune --days N` / `truncate --all` | Look after the database ([docs/database.md](docs/database.md)) |
 

@@ -1,10 +1,6 @@
 """
-Notifier.
-
-Every alert is printed, shown as a desktop pop-up (see desktop.py) and, when a
-webhook address is set, queued for delivery to it (see webhook.py and
-outbox.py). Both are sent from background threads, so a slow network never
-delays diagnosis or recovery.
+Every alert is printed, shown as a desktop pop-up and, when a webhook address is set, queued for delivery.
+Both are sent from background threads, so a slow network never delays diagnosis or recovery.
 """
 
 import os
@@ -17,11 +13,11 @@ from sentinel.notifications import alerts, outbox, webhook
 MAX_MESSAGE_LENGTH = 4000
 
 ICONS = {
-    "failed": "\U0001F534",          # red circle
-    "failed_again": "\u26a0\ufe0f",  # warning sign
-    "recovered": "\u2705",           # check mark
-    "cannot_recover": "\U0001F198",  # SOS
-    "memory_leak": "\U0001F9E0",     # brain (memory)
+    "failed": "\U0001F534",
+    "failed_again": "\u26a0\ufe0f",
+    "recovered": "\u2705",
+    "cannot_recover": "\U0001F198",
+    "memory_leak": "\U0001F9E0",
     "info": "\u2139\ufe0f",
 }
 

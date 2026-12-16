@@ -1,27 +1,7 @@
 """
-Settings that can be changed from the interface.
-
-Until now every setting was an environment variable (WEBHOOK_URL,
-SENTINEL_STABLE_SECONDS, ...). This module lets the user change them in the interface and
-keeps them in one file, "config.json", next to the database.
-
-How the pieces fit together:
-  - Every setting is described once in FIELDS (name, environment variable,
-    type, allowed range, whether it is a secret).
-  - save() checks the values and writes the file. The file is readable by its
-    owner only, and the write is atomic (a crash can never leave half a file).
-  - apply() copies the values into the environment variables the rest of
-    Sentinel already reads, and updates the few numbers that were read only
-    once at start-up (the recovery time limits). So nothing else in Sentinel
-    needs to know that this file exists.
-  - A variable that is set in the real environment (a terminal, systemd, Docker)
-    always wins over the file, exactly like for a ".env" file. The interface
-    shows such a setting as "set by the environment".
-  - Secrets (the webhook address) are never sent back to the interface: it only
-    learns whether they are set.
-
-Secrets are stored here and NOT in the SQLite database, which is copied and
-backed up more often.
+Settings that can be changed from the interface, kept in "config.json" next to the database.
+apply() copies them into the environment variables the rest of Sentinel reads; a real environment
+variable always wins. Secrets are stored here (not in SQLite) and never sent back to the interface.
 """
 
 import json
@@ -37,7 +17,6 @@ class ConfigError(ValueError):
     """A setting has a value that is not allowed. The message is shown to the user."""
 
 
-# One entry per setting. "default" is what Sentinel uses when nothing is set.
 FIELDS = [
     {"key": "webhook_url", "env": "WEBHOOK_URL", "type": "url", "secret": True,
      "label": "Webhook address", "group": "alerts",
@@ -159,10 +138,8 @@ def validate_kinds(field, value):
 
 def load():
     """
-    Read the saved settings: {key: value} for the settings that are set.
-    A missing file is normal (nothing saved yet). An unreadable file gives
-    an empty result; save() keeps a copy of it so nothing is lost silently.
-    Unknown or invalid entries are ignored, so an old file never breaks start-up.
+    Read the saved settings as {key: value}. A missing or unreadable file gives an empty result
+    (save() keeps a copy of an unreadable one); unknown or invalid entries are ignored.
     """
     try:
         with open(config_path(), "r", encoding="utf-8") as handle:
@@ -189,12 +166,8 @@ def load():
 
 def save(updates):
     """
-    Change settings. `updates` is {key: new value}:
-      - a value sets it
-      - "" clears it
-      - for a secret, None (or leaving it out) keeps the saved value
-    Every value is checked first; if one is wrong NOTHING is written.
-    Returns the settings now saved.
+    Change settings from {key: new value}: a value sets it, "" clears it, None keeps a saved secret.
+    Every value is checked first; if one is wrong NOTHING is written. Returns the settings now saved.
     """
     if not isinstance(updates, dict):
         raise ConfigError("Settings must be an object.")
@@ -241,7 +214,7 @@ def write_file(values):
         json.dump(values, handle, indent=2, sort_keys=True)
         handle.flush()
         os.fsync(handle.fileno())
-    os.replace(temporary, path)     # atomic: readers see the old or the new file, never half
+    os.replace(temporary, path)
 
 
 def env_is_external(field):
@@ -258,10 +231,8 @@ def env_is_external(field):
 
 def public_view():
     """
-    The settings as the interface may see them: one dictionary per setting that
-    the interface can change.
-    Secret values are NEVER included, only "has_value". "external" is True
-    when the environment overrides the saved value.
+    The settings as the interface may see them. Secrets are NEVER included, only "has_value";
+    "external" is True when the environment overrides the saved value.
     """
     saved = load()
     view = []
@@ -290,11 +261,8 @@ def public_view():
 
 def apply():
     """
-    Make the saved settings take effect in the running program:
-      1. copy them into the environment variables Sentinel reads,
-         without replacing a variable the user set outside;
-      2. update the recovery time limits that were read once at import.
-    Safe to call as often as needed (at start, and after every save).
+    Make the saved settings take effect: copy them into the environment (without replacing a variable
+    set outside) and update the recovery time limits read at import. Safe to call repeatedly.
     """
     saved = load()
 
@@ -307,7 +275,7 @@ def apply():
             os.environ[name] = value
             _applied[name] = value
         elif name in _applied:
-            os.environ.pop(name, None)      # it was cleared in the interface
+            os.environ.pop(name, None)
             del _applied[name]
 
     apply_limits()

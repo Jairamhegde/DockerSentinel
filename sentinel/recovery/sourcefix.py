@@ -1,17 +1,7 @@
 """
-Source fix.
-
-Sentinel can correct a broken start command in a container, but the mistake
-is still in the user's Dockerfile or compose file. This module finds that line,
-and (only when the user asks) changes it, builds a new image, tests it on a
-copy and replaces the container.
-
-Rules that keep it safe:
-  - only a Dockerfile or compose file directly inside a folder the user added
-  - only one line changes, and only when exactly one line holds the wrong command
-  - the file must be unchanged since the user looked at it
-  - a backup is kept next to the database (never in the build folder), and the
-    old file is put back when the build or the test fails
+Changes the user's source files, only when the user asks: one line of a Dockerfile or compose file in a folder they
+added (a start command, or an image name), only if exactly one line matches and the file is unchanged since they looked.
+A backup is kept next to the database, and the old file is put back when the build or the test fails.
 """
 
 import hashlib
@@ -26,7 +16,7 @@ from datetime import datetime
 from sentinel.diagnosis import changes
 from sentinel.diagnosis.redact import redact
 from sentinel.monitoring import naming
-from sentinel.recovery import preflight
+from sentinel.recovery import imagematch, preflight
 from sentinel.storage import store
 
 
@@ -40,6 +30,9 @@ TEST_SECONDS = 10
 KEYWORDS = {"command": ("CMD", "command:"), "entrypoint": ("ENTRYPOINT", "entrypoint:")}
 _DOCKER_LINE = re.compile(r"^(\s*)(CMD|ENTRYPOINT)(\s+)(.*?)(\s*)$", re.IGNORECASE)
 _COMPOSE_LINE = re.compile(r"^(\s*)(command:|entrypoint:)(\s+)(.*?)(\s*)$")
+# "FROM [--platform=x] image [AS stage]" and compose's "image: name" (quotes and a comment allowed).
+_FROM_LINE = re.compile(r"^(\s*FROM\s+(?:--\S+\s+)*)(\S+)(.*)$", re.IGNORECASE)
+_IMAGE_LINE = re.compile(r"""^(\s*image:\s+)(["']?)([^\s"'#]+)(["']?)(\s*(?:#.*)?)$""")
 
 
 class SourceError(Exception):
@@ -137,10 +130,8 @@ def rewrite(argv, form, dockerfile):
 
 def plan_change(text, dockerfile, old, new):
     """
-    The one-line changes that turn the `old` start command into the `new` one.
-
-    old, new   {"command": [...] or None, "entrypoint": [...] or None}
-    Returns (new file text, [{"line", "before", "after"}]), or SourceError.
+    The one-line changes that turn the `old` start command ({"command", "entrypoint"}) into the `new` one.
+    Returns (new file text, [{"line", "before", "after"}]), or raises SourceError.
     """
     lines = text.splitlines(keepends=True)
     found = command_lines(text, dockerfile)
@@ -268,3 +259,140 @@ def apply_fix(client, container_name, folder, name, expected_hash, old, new, pro
     if not ok:
         raise SourceError("The file is fixed and " + tag + " passed the test, but " + message)
     return "Fixed " + name + ", built " + tag + " and " + message + saved
+
+
+# -- a wrong image name (the owner chose a nearby real image) ----------------------
+
+def plan_image_change(text, dockerfile, wrong, new, only_line=None):
+    """
+    The one-line change that replaces the image `wrong` by `new`: a "FROM" line or an "image:" line. `only_line` (from 1)
+    picks one of several lines naming the same image. Returns (new file text, edits), or raises SourceError when the name
+    is not on exactly one line (for example it comes from a variable).
+    """
+    lines = text.splitlines(keepends=True)
+    matches = []
+    already = 0
+
+    for number, line in enumerate(lines):
+        body = line.rstrip("\r\n")
+        found = (_FROM_LINE if dockerfile else _IMAGE_LINE).match(body)
+        if found is None:
+            continue
+        current = found.group(2) if dockerfile else found.group(3)
+        if "$" in current:
+            continue
+        if imagematch.same_reference(current, wrong) and (only_line is None or number + 1 == only_line):
+            matches.append((number, body, found))
+        elif imagematch.same_reference(current, new):
+            already += 1
+
+    if not matches and already == 1:
+        raise SourceError("This file already uses " + new + ". Start the container again.")
+    if len(matches) != 1:
+        raise SourceError("The image " + wrong + " is not written on exactly one line of this file, so there is "
+                          "nothing safe to change here.")
+
+    number, before, found = matches[0]
+    if dockerfile:
+        after = found.group(1) + new + found.group(3)
+    else:
+        after = found.group(1) + found.group(2) + new + found.group(4) + found.group(5)
+    ending = lines[number][len(before):]
+    lines[number] = after + ending
+    return "".join(lines), [{"line": number + 1, "before": before, "after": after}]
+
+
+def change_image_line(folder, name, expected_hash, wrong, chosen, line=None):
+    """
+    Replace the image `wrong` by `chosen` in the file `name` of `folder` (one line, backup kept) and return the backup path.
+    No build, no container. Raises SourceError when the file changed since it was checked or the line is not safe to change.
+    """
+    text = read_file(folder, name)
+    if fingerprint(text) != expected_hash:
+        raise SourceError("The file changed since it was checked. Check it again, then choose.")
+    changed, _ = plan_image_change(text, name == DOCKERFILE, wrong, chosen, line)
+
+    path = os.path.join(folder, name)
+    backup = backup_file(path)
+    write_file(path, changed)
+    return backup
+
+
+def describe_image_source(folder, wrong, new):
+    """
+    Like describe_source, for an image change: each file with its text (secrets
+    hidden), a fingerprint, and the change it would get or why it cannot.
+    """
+    files = []
+    for name in source_files(folder):
+        text = read_file(folder, name)
+        entry = {"name": name, "text": redact(text), "hash": fingerprint(text), "changes": [], "problem": ""}
+        try:
+            _, edits = plan_image_change(text, name == DOCKERFILE, wrong, new)
+            entry["changes"] = [dict(edit, before=redact(edit["before"]), after=redact(edit["after"]))
+                                for edit in edits]
+        except SourceError as error:
+            entry["problem"] = str(error)
+        files.append(entry)
+    return files
+
+
+def apply_image_fix(client, container_name, wrong, chosen, folder="", name="", expected_hash="",
+                    progress=lambda text: None):
+    """
+    The owner chose `chosen` instead of `wrong`: pull it (nothing changes if that fails), change the line in `name` (backup
+    kept), then for Docker Compose say which command finishes it, else test it with the container's settings and replace
+    the container. The file is put back if the test fails. Returns a message or raises SourceError.
+    """
+    changed = None
+    text = ""
+    if name:
+        text = read_file(folder, name)
+        if fingerprint(text) != expected_hash:
+            raise SourceError("The file changed since you looked at it. Look at it again, then apply.")
+        changed, _ = plan_image_change(text, name == DOCKERFILE, wrong, chosen)
+
+    try:
+        attrs = client.containers.get(container_name).attrs
+    except Exception as error:
+        raise SourceError("The container " + container_name + " could not be read (" + type(error).__name__ + ").")
+
+    progress("Pulling " + chosen)
+    try:
+        client.images.pull(chosen)
+    except Exception as error:
+        raise SourceError("The image " + chosen + " could not be pulled (" + type(error).__name__ + "), so nothing "
+                          "was changed.")
+
+    saved = ""
+    if changed is not None:
+        path = os.path.join(folder, name)
+        saved = " A backup of the old file is " + backup_file(path) + "."
+        write_file(path, changed)
+
+    labels = (attrs.get("Config") or {}).get("Labels") or {}
+    if "com.docker.compose.project" in labels or (name and name != DOCKERFILE):
+        where = " (run it in " + folder + ")" if folder else ""
+        done = "Changed " + name + ". " if changed is not None else "Pulled " + chosen + ". "
+        change = "" if changed is not None else "Change the image to " + chosen + " in your compose file, then "
+        return done + "Docker Compose manages this container, so " + change + "finish with: docker compose up -d" + where + "." + saved
+
+    done = False
+    try:
+        progress("Testing " + chosen + " with your container's settings")
+        settings = preflight.candidate_settings(attrs, {})
+        result = preflight.run_candidate(client, chosen, settings, TEST_SECONDS, one_shot=True, base=container_name)
+        if not result["passed"]:
+            raise SourceError("The image failed the test (" + result["reason"] + "), so the file was put back and "
+                              "your container was not touched.")
+        done = True
+    finally:
+        if not done and changed is not None:
+            write_file(path, text)
+
+    progress("Replacing " + container_name)
+    ok, message = preflight.replace_container(client, container_name, chosen)
+    if not ok:
+        raise SourceError("The image " + chosen + " passed the test, but " + message)
+    return ("Used " + chosen + " instead of " + wrong + (" and fixed " + name if changed is not None else "") +
+            ": " + message + saved)

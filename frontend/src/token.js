@@ -1,7 +1,5 @@
-// The access token: "sentinel gui" prints an address like
-//   http://127.0.0.1:8765/#token=abc123
-// The token is in the part after "#", which browsers never send over the
-// network. The page keeps it for this browser tab only and hides it again.
+// The access token comes from the address "sentinel gui" prints (http://127.0.0.1:8765/#token=abc123).
+// It is after "#", which browsers never send over the network; the page keeps it for this tab only.
 
 const KEY = 'sentinel-token'
 
@@ -27,11 +25,7 @@ export function hashWithoutToken(hash) {
   return route ? '#/' + route.replace(/^\//, '') : '#/'
 }
 
-/**
- * Called once at start-up. Saves a token found in the address (and removes it
- * from the address bar, keeping the page); otherwise uses the one saved
- * earlier in this tab.
- */
+/** Called once at start-up: save a token found in the address (and remove it from the address bar), else use the saved one. */
 export function captureToken(win = window) {
   const found = parseTokenFromHash(win.location.hash)
   if (found) {

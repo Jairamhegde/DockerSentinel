@@ -1,9 +1,6 @@
 """
-Hides password-like values in text that leaves Sentinel (pop-ups, the webhook
-queue, source files shown in the interface). Pure logic.
-
-It recognises "name = value" and "name: value" where the name looks secret.
-It cannot catch every secret a log line might hold.
+Hides password-like values ("name = value" or "name: value" where the name looks secret) in text that leaves
+Sentinel (pop-ups, the webhook queue, source files in the interface). It cannot catch every secret. Pure logic.
 """
 
 import re
