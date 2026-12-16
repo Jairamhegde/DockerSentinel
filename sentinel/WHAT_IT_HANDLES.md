@@ -31,6 +31,7 @@ Only the actions below are ever taken, and only on the container that failed.
 | The image **could not be downloaded** for a temporary reason (registry unreachable, rate limit) | **Pulls it again** and starts it | 2 times |
 | A **temporary problem**: a service it needs was not ready ("connection refused"), the health check failed, or nothing changed since it last worked | **Restarts** it | 2 times |
 | The **image name or tag does not exist** in a container that exists (rare: `docker run` and `docker compose up` create no container when a pull fails; for a Dockerfile use `sentinel build` or `sentinel check-source`) | **Suggests the two nearest real images**, tested in a sandbox, and **you choose**. Nothing is applied until you press the button. Under 70% match it says "nearest, not the actual match"; with no match it alerts you | Once |
+| A **Docker Compose container fails because a service it depends on is down** (exited, unhealthy or restarting) | **Nothing is restarted** (that cannot help). One alert names the root cause (`web` needs `api` needs `db`) with the commands to fix it | Once |
 | It crashed and **Docker's restart policy** (`always`, `unless-stopped`, `on-failure`) already restarts it | **Nothing**, only watches whether that works | - |
 
 "Last good run" means a version that ran healthy for 30 seconds (adjustable).

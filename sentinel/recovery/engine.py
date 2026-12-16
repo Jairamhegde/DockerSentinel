@@ -9,7 +9,7 @@ import queue
 import threading
 from datetime import datetime, timedelta
 
-from sentinel.diagnosis import changes, rules
+from sentinel.diagnosis import changes, dependencies, rules
 from sentinel.monitoring import collector, tracker
 from sentinel.recovery import archive, imagematch, imagesearch, preflight, repairs
 from sentinel.storage import store
@@ -89,6 +89,7 @@ def label(action):
         "rollback": "roll back to the last good image",
         "retry_pull": "pull the image again",
         "suggest_image": "suggest a nearby image",
+        "blocked_by_dependency": "wait for the service it depends on",
         "fix_command": "fix the start command",
     }.get(action, action)
 
@@ -166,15 +167,20 @@ def is_permanent(trigger, evidence):
     return False
 
 
-def decide(trigger, evidence, differences, container, good_image_id, tried):
+def decide(trigger, evidence, differences, container, good_image_id, tried, dependency=None):
     """
-    Choose the recovery action from the trigger, the evidence, the ranked changes, the container, the last good image
-    and the actions already tried. Returns {"action", "reason", ...extra}; action is restart, raise_memory, rollback,
-    retry_pull, suggest_image, wait or give_up.
+    Choose the recovery action from the trigger, evidence, ranked changes, container, last good image, the actions already
+    tried and `dependency` (a down service it depends on, or None). Returns {"action", "reason", ...extra}: restart, raise_memory,
+    rollback, retry_pull, suggest_image, blocked_by_dependency, wait or give_up.
     """
     if len(tried) >= MAX_ATTEMPTS:
         return plan("give_up", "Tried " + str(len(tried)) + " times (" + ", ".join(label(a) for a in tried) +
                     ") and it still fails.")
+
+    # 0. A service it depends on is down: restarting this one cannot help, the dependency is the problem.
+    if dependency is not None and not evidence["oom_killed"]:
+        return plan("blocked_by_dependency", "It depends on '" + dependency["service"] + "', which " + dependency["reason"] +
+                    ". Restarting it cannot help until '" + dependency["service"] + "' works.", dependency=dependency)
 
     # 1. Out of memory -> more memory.
     if evidence["oom_killed"] or trigger == "process killed (OOM)":
@@ -462,9 +468,11 @@ class RecoveryManager:
         if good_image_id is not None and not self.image_exists(good_image_id):
             good_image_id = None
 
-        decision = self.try_repair(container["attrs"], evidence, incident.tried)
+        dependency = self.dependency_cause(container["attrs"])
+        decision = None if dependency else self.try_repair(container["attrs"], evidence, incident.tried)
         if decision is None:
-            decision = decide(trigger, evidence, differences, container["info"], good_image_id, incident.tried)
+            decision = decide(trigger, evidence, differences, container["info"], good_image_id, incident.tried,
+                              dependency)
         action = decision["action"]
 
         kind = "failed_again" if failed_again else "failed"
@@ -472,6 +480,10 @@ class RecoveryManager:
 
         if action == "give_up":
             self.give_up(incident, trigger, decision["reason"], cause_lines, findings, kind, title)
+            return
+
+        if action == "blocked_by_dependency":
+            self.report_dependency(incident, trigger, container["attrs"], decision, cause_lines, kind, title)
             return
 
         if action == "suggest_image":
@@ -579,6 +591,45 @@ class RecoveryManager:
             return plan("fix_command", repair["reason"] + " A test copy with that command worked.",
                         command=repair["command"], entrypoint=repair["entrypoint"])
         return None
+
+    def dependency_cause(self, attrs):
+        """
+        For a Docker Compose container: the deepest service it depends on that is down (see dependencies.py), or None.
+        Any problem reading the project means "no cause found"; it never stops a recovery.
+        """
+        labels = (attrs.get("Config") or {}).get("Labels") or {}
+        project, service = labels.get("com.docker.compose.project"), labels.get("com.docker.compose.service")
+        if not project or not service or self.client is None:
+            return None
+        try:
+            found = self.client.containers.list(all=True, filters={"label": "com.docker.compose.project=" + project})
+            summaries = {}
+            for item in found:
+                info = dependencies.summarize(item.attrs)
+                known = summaries.get(info["service"])
+                if info["service"] and (known is None or (dependencies.failure_of(info) and not dependencies.failure_of(known))):
+                    summaries[info["service"]] = info
+            return dependencies.find_root_cause(service, summaries)
+        except Exception as error:
+            self.printer("[recovery] could not check the services it depends on: " + str(error))
+            return None
+
+    def report_dependency(self, incident, trigger, attrs, decision, cause_lines, kind, title):
+        """
+        Tell the owner that the cause is a service this one depends on, and change nothing: restarting
+        this container cannot fix it. Repeated failures are quiet for a while (like "cannot recover").
+        """
+        name = incident.name
+        cause = decision["dependency"]
+        service = ((attrs.get("Config") or {}).get("Labels") or {}).get("com.docker.compose.service", name)
+        incident.gave_up_at = datetime.now()
+        incident.waiting = False
+        self.record(name, "blocked_by_dependency", "suggested", len(incident.tried), decision["reason"])
+        self.notify(name, kind, name + " failed because '" + cause["service"] + "' is down",
+                    ["Problem: " + trigger] + cause_lines + [
+                        "Root cause: '" + cause["service"] + "' " + cause["reason"] + " (" + " needs ".join(cause["chain"]) + ").",
+                        "Sentinel did not restart " + name + ", because that cannot help.",
+                        "Fix it first: docker compose logs " + cause["service"] + ". Then: docker compose restart " + service])
 
     def suggest_images(self, incident, trigger, attrs, decision, cause_lines, findings, kind, title):
         """

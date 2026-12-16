@@ -4,12 +4,13 @@ nearest real images for a missing one. Used by `sentinel check-source`, `sentine
 changed here; a line changes only through sourcefix.change_image_line when the developer chooses.
 """
 
+import os
 import re
 from concurrent.futures import ThreadPoolExecutor
 
 import docker
 
-from sentinel.recovery import imagematch, imagesearch, sourcefix
+from sentinel.recovery import composemodel, imagematch, imagesearch, sourcefix
 
 
 CHECK_THREADS = 5
@@ -98,40 +99,99 @@ def has_build_key(lines, number):
     return False
 
 
-def find_images(folder):
+def scan_file(folder, name):
     """
-    The image names a project's files pull: [{"file", "line", "image", "kind", "hash"}]. Skipped: scratch, variables
-    ("${BASE}"), earlier build stages, and compose images the same service builds itself.
+    The image names one file pulls: [{"file", "line", "image", "kind", "hash", "editable"}] for the FROM lines of a Dockerfile
+    or the image: lines of a compose file. Skipped: scratch, variables ("${BASE}"), earlier build stages, and compose
+    images the same service builds itself.
+    """
+    text = sourcefix.read_file(folder, name)
+    lines = text.splitlines()
+    dockerfile = sourcefix.is_dockerfile(name)
+    stages = set()
+    found = []
+
+    for number, line in enumerate(lines):
+        if dockerfile:
+            match = sourcefix._FROM_LINE.match(line)
+            if match is None:
+                continue
+            image = match.group(2)
+            stage = re.search(r"\s+AS\s+(\S+)", match.group(3), re.IGNORECASE)
+            skip = image.lower() in stages or image.lower() == "scratch"
+            if stage:
+                stages.add(stage.group(1).lower())
+        else:
+            match = sourcefix._IMAGE_LINE.match(line)
+            if match is None:
+                continue
+            image = match.group(3)
+            skip = has_build_key(lines, number)
+
+        if skip or "$" in image:
+            continue
+        found.append({"file": name, "line": number + 1, "image": image, "kind": "FROM" if dockerfile else "image",
+                      "hash": sourcefix.fingerprint(text), "editable": True})
+    return found
+
+
+def build_dockerfiles(folder, model):
+    """
+    The Dockerfiles of the compose services that build an image, as names relative to `folder`
+    (for example "api/Dockerfile"). Only files inside the project folder are returned.
+    """
+    root = os.path.realpath(folder)
+    names = []
+    for service in model["services"].values():
+        build = service.get("build")
+        if not build:
+            continue
+        path = os.path.realpath(build["dockerfile"])
+        if os.path.commonpath([path, root]) == root and path != root:
+            names.append(os.path.relpath(path, root).replace(os.sep, "/"))
+    return sorted(set(names))
+
+
+def find_images(folder, model=None):
+    """
+    The image names a project pulls, from its Dockerfile and compose files and, with the compose `model`, from the
+    Dockerfile of every service that builds, and from services whose image comes from a variable or an override
+    (those get "editable": False and a "service", because no single line can be changed).
     """
     found = []
-    for name in sourcefix.source_files(folder):
-        text = sourcefix.read_file(folder, name)
-        lines = text.splitlines()
-        dockerfile = name == sourcefix.DOCKERFILE
-        stages = set()
+    seen = set()
+    names = list(sourcefix.source_files(folder))
+    if model:
+        names += [name for name in build_dockerfiles(folder, model) if name not in names]
 
-        for number, line in enumerate(lines):
-            if dockerfile:
-                match = sourcefix._FROM_LINE.match(line)
-                if match is None:
-                    continue
-                image = match.group(2)
-                stage = re.search(r"\s+AS\s+(\S+)", match.group(3), re.IGNORECASE)
-                skip = image.lower() in stages or image.lower() == "scratch"
-                if stage:
-                    stages.add(stage.group(1).lower())
-            else:
-                match = sourcefix._IMAGE_LINE.match(line)
-                if match is None:
-                    continue
-                image = match.group(3)
-                skip = has_build_key(lines, number)
+    for name in names:
+        try:
+            found += scan_file(folder, name)
+        except sourcefix.SourceError:
+            continue
 
-            if skip or "$" in image:
-                continue
-            found.append({"file": name, "line": number + 1, "image": image,
-                          "kind": "FROM" if dockerfile else "image", "hash": sourcefix.fingerprint(text)})
+    if model:
+        seen = {item["image"] for item in found}
+        for service, info in model["services"].items():
+            image = info["image"]
+            if image and not info["build"] and not any(imagematch.same_reference(image, known) for known in seen):
+                found.append({"file": "compose", "line": 0, "image": image, "kind": "image", "hash": "",
+                              "editable": False, "service": service})
     return found
+
+
+def scan_project(folder):
+    """
+    find_images with the compose model loaded when the folder has a compose file.
+    Returns (references, notes); a note says why the compose model could not be used.
+    """
+    model, notes = None, []
+    if any(name in sourcefix.COMPOSE_FILES for name in sourcefix.source_files(folder)):
+        model, why = composemodel.load(folder)
+        if model is None:
+            notes.append("Docker Compose could not read the project (" + why + "), so only image names written "
+                         "directly in the files were checked.")
+    return find_images(folder, model), notes
 
 
 def image_status(client, image):
@@ -169,7 +229,8 @@ def check_images(client, references, test=True, printer=lambda text: None, find=
     for image, status in zip(names, statuses):
         item = {
             "image": image, "status": status, "search": "", "candidates": [],
-            "where": [{key: ref[key] for key in ("file", "line", "hash", "kind")} for ref in grouped[image]],
+            "where": [{key: ref[key] for key in ("file", "line", "hash", "kind", "editable", "service") if key in ref}
+                      for ref in grouped[image]],
         }
         if status == "missing":
             printer("[check] " + image + " does not exist, looking for similar images ...")
@@ -181,6 +242,13 @@ def check_images(client, references, test=True, printer=lambda text: None, find=
                     candidate["test"] = imagesearch.test_candidate(client, candidate, {}, "source-check", printer)
         results.append(item)
     return results
+
+
+def place_text(place):
+    """Where a name is written: "Dockerfile line 1", or the service for a name that comes from a variable."""
+    if place.get("editable", True):
+        return place["file"] + " line " + str(place["line"])
+    return "compose service '" + place.get("service", "?") + "' (from a variable or an override)"
 
 
 def missing_images(results):
@@ -195,7 +263,7 @@ def describe(results):
     """
     lines = []
     for item in results:
-        places = ", ".join(place["file"] + " line " + str(place["line"]) for place in item["where"])
+        places = ", ".join(place_text(place) for place in item["where"])
         if item["status"] == "unknown":
             lines.append("? " + item["image"] + " (" + places + "): could not be checked (no network?).")
             continue
@@ -238,6 +306,11 @@ def apply_choice(folder, item, chosen):
 
     backups = []
     for place in item["where"]:
+        if not place.get("editable", True):
+            continue
         fresh = sourcefix.fingerprint(sourcefix.read_file(folder, place["file"]))
         backups.append(sourcefix.change_image_line(folder, place["file"], fresh, item["image"], chosen, place["line"]))
+    if not backups:
+        raise sourcefix.SourceError("This name comes from a variable or an override file, so no line can be changed "
+                                    "safely. Set it to " + chosen + " in your .env or compose file yourself.")
     return backups

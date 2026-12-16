@@ -93,6 +93,7 @@ sentinel gui                   # graphical interface in your browser (no termina
 | `sentinel notify-test` | Send a test pop-up and a test webhook message |
 | `sentinel gui [--start] [--no-recover] [--port N] [--no-browser]` | The graphical interface |
 | `sentinel build [docker build options] FOLDER` | `docker build` that offers a fix when an image in the Dockerfile does not exist (for example `FROM pyhon`) |
+| `sentinel compose up\|build\|create\|pull [options]` | `docker compose` that offers the nearest real images for a missing one and explains a failure by service |
 | `sentinel check-source [FOLDER]` | Check the image names in your Dockerfile and compose files before building |
 | `sentinel try-image IMAGE --container NAME [--replace]` | Test a new image next to the running container before using it ([details](sentinel/WHAT_IT_HANDLES.md)) |
 | `sentinel db check` / `backup` / `prune --days N` / `truncate --all` | Look after the database ([docs/database.md](docs/database.md)) |

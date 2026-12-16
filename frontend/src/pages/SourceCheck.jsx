@@ -17,15 +17,18 @@ export function TestResult({ test }) {
   )
 }
 
-/** Where an image name is written: "Dockerfile line 1, compose.yaml line 3". */
+/** Where an image name is written: "Dockerfile line 1", or the compose service when it comes from a variable. */
 function places(item) {
-  return item.where.map((place) => place.file + ' line ' + place.line).join(', ')
+  return item.where
+    .map((place) => (place.editable === false ? "compose service '" + place.service + "' (from a variable)" : place.file + ' line ' + place.line))
+    .join(', ')
 }
 
 /** One suggested image for a missing name, with the button that changes the line. */
 function Candidate({ checkId, item, candidate, onChanged }) {
   const action = useAction()
   const changed = item.changed_to
+  const editable = item.where.some((place) => place.editable !== false)
 
   const use = () => {
     if (!window.confirm('Change ' + item.image + ' to ' + candidate.image + ' in ' + places(item) + '?\n\nA backup of each file is kept. Nothing is built.')) return
@@ -48,7 +51,8 @@ function Candidate({ checkId, item, candidate, onChanged }) {
       {candidate.tag_note ? <Notice kind="info">{candidate.tag_note}</Notice> : null}
       {candidate.major_change ? <Notice kind="info">This is a different major version. Check that your app supports it.</Notice> : null}
       <TestResult test={candidate.test} />
-      {!changed ? (
+      {!changed && !editable ? <Notice kind="info">This name comes from a variable or an override. Set it to {candidate.image} in your .env or compose file.</Notice> : null}
+      {!changed && editable ? (
         <div style={{ marginTop: 12 }}>
           <ActionButton kind="primary" working={action.working} onClick={use}>Change {item.image} to this</ActionButton>
         </div>
@@ -123,6 +127,7 @@ export default function SourceCheck() {
         <Notice kind="error">{starter.error}</Notice>
         {running ? <Notice kind="info">{check.message || 'Checking'}…</Notice> : null}
         {check && check.state === 'failed' ? <Notice kind="error">{check.message}</Notice> : null}
+        {check && check.state === 'done' ? (check.notes || []).map((note) => <Notice key={note} kind="info">{note}</Notice>) : null}
         {check && check.state === 'done' && check.found === 0 ? <Notice kind="info">No image names to check (only FROM and image: lines are read).</Notice> : null}
         {check && check.state === 'done' && check.found > 0 && missing.length === 0 ? <Notice kind="ok">Every image name that could be checked exists.</Notice> : null}
         {check && check.state === 'done' && missing.length > 0 ? <Notice kind="info">{missing.length} image name(s) do not exist. After you change a line, build again.</Notice> : null}

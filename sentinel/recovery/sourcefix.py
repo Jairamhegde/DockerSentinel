@@ -60,10 +60,38 @@ def source_files(folder):
     return found
 
 
-def read_file(folder, name):
-    if name not in source_files(folder):
+def is_dockerfile(name):
+    """True for a Dockerfile name: "Dockerfile", "Dockerfile.dev", "api/Dockerfile", "app.dockerfile"."""
+    base = os.path.basename(name).lower()
+    return base.startswith("dockerfile") or base.endswith(".dockerfile")
+
+
+def resolve_source(folder, name):
+    """
+    The full path of an editable file: one of source_files, or a Dockerfile in a sub-folder of the project
+    (a compose build context). The path must stay inside `folder`, with no link on the way. Raises SourceError.
+    """
+    if name in source_files(folder):
+        return os.path.join(folder, name)
+
+    parts = name.replace("\\", "/").split("/")
+    if ".." in parts or name.startswith("/") or not is_dockerfile(name):
         raise SourceError("That file cannot be edited.")
-    with open(os.path.join(folder, name), encoding="utf-8", errors="replace", newline="") as file:
+    path = folder
+    for part in parts:
+        path = os.path.join(path, part)
+        if os.path.islink(path):
+            raise SourceError("That file cannot be edited.")
+    if not os.path.isfile(path) or os.path.getsize(path) > MAX_FILE_BYTES:
+        raise SourceError("That file cannot be edited.")
+    if os.path.commonpath([os.path.realpath(path), os.path.realpath(folder)]) != os.path.realpath(folder):
+        raise SourceError("That file cannot be edited.")
+    return path
+
+
+def read_file(folder, name):
+    """The text of an editable file (see resolve_source), with line endings kept."""
+    with open(resolve_source(folder, name), encoding="utf-8", errors="replace", newline="") as file:
         return file.read()
 
 
@@ -310,9 +338,9 @@ def change_image_line(folder, name, expected_hash, wrong, chosen, line=None):
     text = read_file(folder, name)
     if fingerprint(text) != expected_hash:
         raise SourceError("The file changed since it was checked. Check it again, then choose.")
-    changed, _ = plan_image_change(text, name == DOCKERFILE, wrong, chosen, line)
+    changed, _ = plan_image_change(text, is_dockerfile(name), wrong, chosen, line)
 
-    path = os.path.join(folder, name)
+    path = resolve_source(folder, name)
     backup = backup_file(path)
     write_file(path, changed)
     return backup
@@ -328,7 +356,7 @@ def describe_image_source(folder, wrong, new):
         text = read_file(folder, name)
         entry = {"name": name, "text": redact(text), "hash": fingerprint(text), "changes": [], "problem": ""}
         try:
-            _, edits = plan_image_change(text, name == DOCKERFILE, wrong, new)
+            _, edits = plan_image_change(text, is_dockerfile(name), wrong, new)
             entry["changes"] = [dict(edit, before=redact(edit["before"]), after=redact(edit["after"]))
                                 for edit in edits]
         except SourceError as error:

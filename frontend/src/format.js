@@ -48,6 +48,8 @@ const ACTIONS = {
   rollback: 'Roll back to last working image',
   fix_command: 'Fix the start command',
   retry_pull: 'Pull the image again',
+  suggest_image: 'Suggest a nearby image',
+  blocked_by_dependency: 'Wait for the service it depends on',
   incident: 'Outcome',
 }
 

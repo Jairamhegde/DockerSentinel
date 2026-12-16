@@ -546,7 +546,7 @@ class ApiServer:
             if any(job["state"] == "running" for job in self.source_checks.values()):
                 raise ApiError(409, "Another source check is still running.")
             job = {"id": secrets.token_hex(4), "folder": folder, "state": "running", "message": "Reading the files",
-                   "results": [], "found": 0}
+                   "results": [], "found": 0, "notes": []}
             self.source_checks[job["id"]] = job
             for old in list(self.source_checks)[:-20]:
                 del self.source_checks[old]
@@ -556,7 +556,7 @@ class ApiServer:
     def run_source_check(self, job, test):
         """Thread body of start_source_check."""
         try:
-            references = sourcecheck.find_images(job["folder"])
+            references, job["notes"] = sourcecheck.scan_project(job["folder"])
             job["found"] = len(references)
             job["message"] = "Asking the registry about " + str(len(references)) + " image name(s)"
             results = sourcecheck.check_images(self.docker_factory(), references, test=test,

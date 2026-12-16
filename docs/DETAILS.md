@@ -101,7 +101,19 @@ How the nearest images are found:
 
 A tag change to another major version is flagged. A passed test shows that the image **starts**, not that your app works with it. Only the image name is sent to Docker Hub (search and tag list). In `--no-recover` mode the watcher lists names but pulls and tests nothing.
 
-### 6. Alerts
+### 6. Docker Compose projects
+
+Sentinel reads a compose project the way Compose does (`docker compose config`, so variables, several files, `extends` and profiles are resolved; environment values are dropped at once and never stored). If the Compose plugin is missing, only the image names written directly in the files are checked, and a note says so.
+
+| What | How |
+|---|---|
+| **Image names** | `sentinel check-source` and the Source fixes card also check the `FROM` lines of every service's build context (`api/Dockerfile`, `Dockerfile.dev`) and images that come from a variable (`image: ${WEB_IMAGE}`). A name from a variable cannot be edited safely, so Sentinel says which service it is and what to set. |
+| **Build and start failures** | `sentinel compose up\|build\|create\|pull ...` runs `docker compose` with your options. A missing image gets the nearest-image offer and a second run; any other failure is explained by service: the failing step (`service 'api' failed at step 'RUN exit 3'`) or the dependency that did not start. |
+| **Dependency failures while running** | When a container fails and a service it `depends_on` is down (exited, unhealthy, restarting), that service is the root cause (`web` needs `api` needs `db`). Sentinel does not restart the dependent container, because that cannot help. One alert names the cause and the commands: `docker compose logs db`, then `docker compose restart api`. |
+
+Restart, memory raise and pull retry keep a compose container as it is. A rollback re-creates it with its Compose labels but does not keep the failed copy.
+
+### 7. Alerts
 
 | Message | When |
 |---|---|
@@ -113,7 +125,7 @@ A tag change to another major version is flagged. A passed test shows that the i
 
 Alerts go to the terminal, a desktop pop-up (Linux `notify-send`; `SENTINEL_DESKTOP=0` turns it off) and, if `WEBHOOK_URL` is set, a webhook. Webhook messages are JSON (`text`, `source`, `kind`, `title`, `container`, `lines`, `time`, `id`), saved in the database first, retried for 24 hours, and password-like values are hidden. Memory leaks are only reported, not restarted.
 
-### 7. Pre-deploy check
+### 8. Pre-deploy check
 
 `sentinel try-image IMAGE --container NAME [--replace]` starts a new image next to the running container (no ports, no volumes) and replaces the old one only if the test passes. The old container is kept and the way back is printed.
 
@@ -125,13 +137,13 @@ One folder per job. Dependencies only go forward in this order (`cli.py` may use
 
 ```
 monitoring/   collector (Docker events, evidence) · tracker (snapshots) · memory (leaks) · naming
-diagnosis/    rules (how it failed) · changes (what changed) · redact (hide secrets)
+diagnosis/    rules (how it failed) · changes (what changed) · dependencies (compose root cause) · redact (hide secrets)
 storage/      store (SQLite)
 interface/    ticket (terminal ticket) · api (local web server for the GUI) · demo
 recovery/     engine (decides, follows incidents) · automation (Ansible) · playbooks/
               repairs, sourcefix (start command, source edits) · preflight (test copies)
               imagematch (pure matching) · imagesearch (Docker Hub lookups, sandbox test)
-              sourcecheck (image names in Dockerfile and compose files) · archive
+              sourcecheck (image names in Dockerfile and compose files) · composemodel · composerun · archive
 notifications/ notifier · desktop · webhook · outbox (retry queue) · alerts
 top level     cli · watcher (monitoring engine shared by CLI and GUI) · config · envfile
 ```
@@ -156,7 +168,8 @@ sentinel demo        # 10-second demonstration, no setup
 | `sentinel gui` | The interface in your browser ([GUI.md](GUI.md)) |
 | `sentinel check` / `history -n 10` | Check once now / show saved tickets |
 | `sentinel build [docker build options] FOLDER` | `docker build`, plus a fix offer when an image in the Dockerfile does not exist |
-| `sentinel check-source [FOLDER] [--no-test]` | Check the image names in your Dockerfile and compose files |
+| `sentinel check-source [FOLDER] [--no-test]` | Check the image names in your Dockerfile and compose files (build contexts included) |
+| `sentinel compose up\|build\|create\|pull [options]` | `docker compose` that offers the nearest real images and explains a failure by service |
 | `sentinel try-image IMAGE --container NAME [--replace]` | Test a new image before it replaces the running one |
 | `sentinel notify-test` | Send a test pop-up and webhook message |
 | `sentinel db check` / `backup` / `prune` / `truncate` | Look after the database ([database.md](database.md)) |
@@ -196,8 +209,8 @@ Tests: `python3 -m unittest discover -s tests`. Live test with real containers a
 - Source fixes change only a start command or image name written on one line. A name built from a variable is left alone.
 - Image suggestions search Docker Hub only. A private or other registry gets a "no similar image" message, and a pulled but unchosen image stays on disk (`docker rmi` it). `sentinel build` checks only a file named `Dockerfile`, and never a name built from a variable (`FROM ${BASE}`).
 - In the watcher fallback, pulling and testing candidate images runs on the recovery worker, so other recoveries wait for it (usually under a minute).
-- Compose containers are recovered one by one; Compose itself is not re-run. Alerts are sent only while monitoring runs.
+- Compose containers are recovered one by one; Compose itself is not re-run, and a rolled-back compose container loses its failed copy. After a dependency is fixed, you restart the dependent service yourself. `sentinel compose` wraps only `up`, `build`, `create` and `pull`. Alerts are sent only while monitoring runs.
 
 ## Roadmap
 
-Reconnect when Docker restarts · severity routing for webhooks · a heartbeat for a stopped Sentinel · cross-container root cause ("`api` failed because `db` crashed first") · digest pinning of a chosen image · optional vulnerability scan of a chosen image.
+Reconnect when Docker restarts · severity routing for webhooks · a heartbeat for a stopped Sentinel · restarting a service after its dependency recovers · digest pinning of a chosen image · optional vulnerability scan of a chosen image.

@@ -246,6 +246,42 @@ class ApplyImageFixTests(unittest.TestCase):
         self.assertFalse(self.swapped)
 
 
+class ResolveSourceTests(unittest.TestCase):
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = os.path.join(folder.name, "project")
+        os.makedirs(os.path.join(self.root, "api"))
+        sourcefix.write_file(os.path.join(self.root, "api", "Dockerfile"), "FROM x\n")
+        sourcefix.write_file(os.path.join(self.root, "api", "notes.txt"), "x")
+        sourcefix.write_file(os.path.join(self.root, "Dockerfile.dev"), "FROM x\n")
+        os.symlink("/etc", os.path.join(self.root, "linkdir"))
+
+    def refused(self, name):
+        with self.assertRaises(sourcefix.SourceError):
+            sourcefix.resolve_source(self.root, name)
+
+    def test_a_dockerfile_in_the_project_is_allowed(self):
+        for name in ("api/Dockerfile", "Dockerfile.dev"):
+            self.assertTrue(sourcefix.resolve_source(self.root, name).endswith(name))
+
+    def test_anything_else_is_refused(self):
+        for name in ("../Dockerfile", "/etc/passwd", "linkdir/Dockerfile", "api/../../x/Dockerfile", "api/notes.txt",
+                     "api/missing/Dockerfile", "api\\..\\..\\Dockerfile"):
+            self.refused(name)
+
+    def test_a_linked_file_is_refused(self):
+        os.symlink(os.path.join(self.root, "api", "Dockerfile"), os.path.join(self.root, "api", "Dockerfile.link"))
+        self.refused("api/Dockerfile.link")
+
+    def test_dockerfile_names(self):
+        for name in ("Dockerfile", "api/Dockerfile.dev", "app.dockerfile", "x/dockerfile"):
+            self.assertTrue(sourcefix.is_dockerfile(name), name)
+        for name in ("compose.yaml", "api/notes.txt", "Makefile"):
+            self.assertFalse(sourcefix.is_dockerfile(name), name)
+
+
 class CorrectionStoreTests(unittest.TestCase):
 
     def test_the_chosen_folder_survives_a_newer_correction(self):

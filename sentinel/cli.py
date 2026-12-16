@@ -366,7 +366,9 @@ def check_source_folder(folder_text, test):
         print(str(error))
         sys.exit(2)
 
-    references = sourcecheck.find_images(folder)
+    references, notes = sourcecheck.scan_project(folder)
+    for note in notes:
+        print(note)
     if not references:
         return folder, []
 
@@ -400,13 +402,13 @@ def run_check_source(arguments):
     sys.exit(1 if missing else 0)
 
 
-def stream_docker_build(arguments):
+def stream_docker(command, arguments):
     """
-    Runs `docker build ...`, shows its output as it comes and returns (exit code, the last
-    lines of the output). Exits with 2 when the docker command is not installed.
+    Runs `command + arguments` (for example `docker build ...`), shows its output as it comes and returns
+    (exit code, the last lines of the output). Exits with 2 when the docker command is not installed.
     """
     try:
-        process = subprocess.Popen(["docker", "build"] + arguments, stdout=subprocess.PIPE,
+        process = subprocess.Popen(command + arguments, stdout=subprocess.PIPE,
                                    stderr=subprocess.STDOUT, text=True, errors="replace")
     except OSError as error:
         print("Could not run docker: " + str(error))
@@ -420,11 +422,43 @@ def stream_docker_build(arguments):
     return process.returncode, "".join(tail)
 
 
+def stream_docker_build(arguments):
+    """Runs `docker build` with the given options (see stream_docker)."""
+    return stream_docker(["docker", "build"], arguments)
+
+
+def offer_source_fix(folder_text, dockerfile=""):
+    """
+    After a build failed because an image could not be found: check the image names of the project, show the
+    nearest real images and, in a terminal, ask which to use. Returns True when a line was changed (build again).
+    """
+    from sentinel.recovery import sourcecheck
+
+    print()
+    print("[sentinel] The build failed because an image could not be found. Checking your files ...")
+    if dockerfile and os.path.basename(dockerfile) != "Dockerfile":
+        print("[sentinel] This build uses '" + dockerfile + "'. Only a file named Dockerfile is checked, so "
+              "look at the FROM line of that file yourself.")
+        return False
+
+    folder, results = check_source_folder(folder_text, True)
+    missing = sourcecheck.missing_images(results)
+    print("\n".join(sourcecheck.describe(results)))
+    if not missing:
+        print("[sentinel] Every image named in your files exists. Read the build error above.")
+        return False
+    if not sys.stdin.isatty():
+        return False
+
+    print()
+    return ask_to_choose(results, folder) > 0
+
+
 def run_build(arguments):
     """
-    "sentinel build [docker build options] FOLDER": runs `docker build`; if it fails because an image does
-    not exist, offers the nearest real images, edits the line you pick and builds again (at most 3 builds).
-    Other failures are left alone. Exit code: the one of the last build.
+    "sentinel build [docker build options] FOLDER": runs `docker build`; when it fails because an image does not
+    exist, offers the nearest real images and builds again after you pick one (at most 3 builds).
+    Other failures are left alone. Exit code: the one of the last `docker build`.
     """
     from sentinel.recovery import sourcecheck
 
@@ -438,28 +472,55 @@ def run_build(arguments):
         code, tail = stream_docker_build(arguments)
         if code == 0 or not sourcecheck.looks_like_missing_image(tail):
             sys.exit(code)
-
-        print()
-        print("[sentinel] The build failed because an image could not be found. Checking your files ...")
-        if dockerfile and os.path.basename(dockerfile) != "Dockerfile":
-            print("[sentinel] This build uses '" + dockerfile + "'. Only a file named Dockerfile is checked, so "
-                  "look at the FROM line of that file yourself.")
-            sys.exit(code)
-
-        folder, results = check_source_folder(folder_text, True)
-        missing = sourcecheck.missing_images(results)
-        print("\n".join(sourcecheck.describe(results)))
-        if not missing:
-            print("[sentinel] Every image named in your files exists. Read the build error above.")
-            sys.exit(code)
-        if not sys.stdin.isatty():
-            sys.exit(code)
-
-        print()
-        if ask_to_choose(results, folder) == 0:
+        if not offer_source_fix(folder_text, dockerfile):
             sys.exit(code)
         print()
         print("[sentinel] Building again ...")
+    sys.exit(code)
+
+
+def compose_services(folder_text):
+    """The service names of the compose project in the folder, or [] when Compose cannot read it."""
+    from sentinel.recovery import composemodel
+
+    try:
+        model, _ = composemodel.load(os.path.abspath(os.path.expanduser(folder_text)))
+    except Exception:
+        return []
+    return list(model["services"]) if model else []
+
+
+def run_compose(arguments):
+    """
+    "sentinel compose up|build|create|pull [options]": runs `docker compose` with the same options. If it fails
+    because an image does not exist, offers the nearest real images and runs again (at most 3 times); any other failure
+    is explained by service (failing build step, or the dependency that did not start). Exit code: docker's.
+    """
+    from sentinel.recovery import composerun, sourcecheck
+
+    arguments = list(arguments)
+    folder_text, subcommand = composerun.parse_arguments(arguments)
+    if subcommand not in composerun.SUPPORTED:
+        print("sentinel compose wraps: " + ", ".join(composerun.SUPPORTED) + ". Run other commands with docker compose.")
+        sys.exit(2)
+
+    code = 0
+    for attempt in range(3):
+        code, tail = stream_docker(["docker", "compose"], arguments)
+        if code == 0:
+            sys.exit(0)
+        if sourcecheck.looks_like_missing_image(tail):
+            if offer_source_fix(folder_text):
+                print()
+                print("[sentinel] Running again ...")
+                continue
+        else:
+            lines = composerun.describe_failure(composerun.analyze_failure(tail, compose_services(folder_text)))
+            if lines:
+                print()
+                print("[sentinel] What went wrong:")
+                print("\n".join("  " + line for line in lines))
+        sys.exit(code)
     sys.exit(code)
 
 
@@ -547,9 +608,11 @@ def main():
     source_parser.add_argument("--no-test", action="store_true",
                                help="do not pull and test the similar images that are found, only list them")
 
-    # "sentinel build" is handled before the parser runs (see main): its options belong to docker.
+    # "sentinel build" and "sentinel compose" are handled before the parser runs (see main): their options belong to docker.
     commands.add_parser("build", help="run 'docker build'; if an image does not exist, offer the nearest real ones "
                                       "(options are passed to docker build)", add_help=False)
+    commands.add_parser("compose", help="run 'docker compose up|build|create|pull'; offer the nearest real images for a "
+                                        "missing one and explain a failure by service", add_help=False)
 
     db_parser = commands.add_parser("db", help="check, clean up or back up the database")
     db_commands = db_parser.add_subparsers(dest="db_command", required=True)
@@ -565,9 +628,9 @@ def main():
     backup_parser = db_commands.add_parser("backup", help="copy the database (safe while 'watch' runs)")
     backup_parser.add_argument("file", nargs="?", help="where to save it (default: next to the database)")
 
-    if sys.argv[1:2] == ["build"]:
+    if sys.argv[1:2] in (["build"], ["compose"]):
         try:
-            run_build(sys.argv[2:])
+            (run_build if sys.argv[1] == "build" else run_compose)(sys.argv[2:])
         except KeyboardInterrupt:
             print()
             print("Stopped.")

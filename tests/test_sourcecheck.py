@@ -57,6 +57,90 @@ class FindImagesTests(ProjectTestCase):
         self.assertEqual(sourcecheck.find_images(self.folder), [])
 
 
+MODEL = {"name": "shop", "services": {
+    "web": {"image": "nginxx:1.25", "build": None, "depends_on": {}, "healthcheck": False},
+    "api": {"image": "", "build": {"context": "{root}/api", "dockerfile": "{root}/api/Dockerfile"},
+            "depends_on": {}, "healthcheck": False},
+    "dev": {"image": "", "build": {"context": "{root}", "dockerfile": "{root}/Dockerfile.dev"},
+            "depends_on": {}, "healthcheck": False},
+    "far": {"image": "", "build": {"context": "/elsewhere", "dockerfile": "/elsewhere/Dockerfile"},
+            "depends_on": {}, "healthcheck": False},
+    "db": {"image": "postgress:15", "build": None, "depends_on": {}, "healthcheck": True},
+}}
+
+
+class ComposeProjectTests(ProjectTestCase):
+
+    def model(self):
+        text = repr(MODEL).replace("{root}", self.folder)
+        return eval(text)  # a literal dictionary made by this test
+
+    def setUp(self):
+        super().setUp()
+        os.mkdir(os.path.join(self.folder, "api"))
+        self.write("api/Dockerfile", "FROM pyhon:3\n")
+        self.write("Dockerfile.dev", "FROM alpine\n")
+        self.write("compose.yaml", "services:\n  db:\n    image: postgress:15\n")
+
+    def test_the_dockerfiles_of_building_services_inside_the_project_are_listed(self):
+        self.assertEqual(sourcecheck.build_dockerfiles(self.folder, self.model()), ["Dockerfile.dev", "api/Dockerfile"])
+
+    def test_the_build_contexts_are_checked_and_a_variable_name_is_not_editable(self):
+        found = sourcecheck.find_images(self.folder, self.model())
+        by_file = {(item["file"], item["image"]): item for item in found}
+
+        self.assertIn(("api/Dockerfile", "pyhon:3"), by_file)
+        self.assertIn(("Dockerfile.dev", "alpine"), by_file)
+        self.assertTrue(by_file[("api/Dockerfile", "pyhon:3")]["editable"])
+        variable = by_file[("compose", "nginxx:1.25")]
+        self.assertFalse(variable["editable"])
+        self.assertEqual(variable["service"], "web")
+        # written on a line already, so not added a second time
+        self.assertEqual([item["image"] for item in found].count("postgress:15"), 1)
+
+    def test_without_a_model_only_the_top_files_are_read(self):
+        self.assertEqual({item["file"] for item in sourcecheck.find_images(self.folder)}, {"compose.yaml"})
+
+    def test_a_service_that_builds_and_names_an_image_is_not_pulled(self):
+        model = self.model()
+        model["services"]["api"]["image"] = "myorg/api:1"
+        self.assertNotIn("myorg/api:1", [item["image"] for item in sourcecheck.find_images(self.folder, model)])
+
+    def test_a_dockerfile_in_a_subfolder_can_be_changed(self):
+        item = {"image": "pyhon:3", "candidates": [{"image": "python:3"}],
+                "where": [{"file": "api/Dockerfile", "line": 1, "editable": True}]}
+        backups = sourcecheck.apply_choice(self.folder, item, "python:3")
+
+        self.assertEqual(sourcefix.read_file(self.folder, "api/Dockerfile"), "FROM python:3\n")
+        self.assertTrue(os.path.exists(backups[0]))
+
+    def test_a_name_from_a_variable_is_explained_not_changed(self):
+        item = {"image": "nginxx:1.25", "candidates": [{"image": "nginx:1.25"}],
+                "where": [{"file": "compose", "line": 0, "editable": False, "service": "web"}]}
+        with self.assertRaises(sourcefix.SourceError) as caught:
+            sourcecheck.apply_choice(self.folder, item, "nginx:1.25")
+        self.assertIn("variable", str(caught.exception))
+        self.assertIn("compose service 'web'", sourcecheck.place_text(item["where"][0]))
+
+    def test_scan_project_uses_the_model_and_says_when_compose_cannot_read_the_project(self):
+        with mock.patch.object(sourcecheck.composemodel, "load", return_value=(self.model(), "")):
+            references, notes = sourcecheck.scan_project(self.folder)
+        self.assertEqual(notes, [])
+        self.assertIn("api/Dockerfile", {item["file"] for item in references})
+
+        with mock.patch.object(sourcecheck.composemodel, "load", return_value=(None, "variable X is required")):
+            references, notes = sourcecheck.scan_project(self.folder)
+        self.assertIn("variable X is required", notes[0])
+        self.assertEqual({item["file"] for item in references}, {"compose.yaml"})
+
+    def test_a_folder_without_a_compose_file_never_runs_compose(self):
+        os.remove(os.path.join(self.folder, "compose.yaml"))
+        self.write("Dockerfile", "FROM pyhon:3\n")
+        with mock.patch.object(sourcecheck.composemodel, "load") as load:
+            sourcecheck.scan_project(self.folder)
+        load.assert_not_called()
+
+
 class BuildOutputTests(unittest.TestCase):
 
     def test_the_real_error_of_a_wrong_from_line_is_recognised(self):
