@@ -402,6 +402,113 @@ def run_check_source(arguments):
     sys.exit(1 if missing else 0)
 
 
+def connect_quietly():
+    """A Docker client, or None when Docker is not running (the checks that need no Docker still work)."""
+    try:
+        client = docker.from_env(timeout=120)
+        client.ping()
+        return client
+    except docker.errors.DockerException:
+        return None
+
+
+def test_one_dockerfile(folder, name, arguments, client, noted):
+    """
+    Checks one Dockerfile, shows the problems and the proposed file next to the original and, after a yes, writes it.
+    Returns the number of errors left. `noted` collects notes that are printed once.
+    """
+    from sentinel.recovery import dockerfix, dockerlint, sourcefix
+
+    text = sourcefix.read_file(folder, name)
+    original_hash = sourcefix.fingerprint(text)
+
+    def relint(current):
+        return dockerlint.lint(current, folder, name)
+
+    issues = relint(text)
+    if client is not None and not arguments.no_images:
+        issues = sorted(issues + dockerfix.image_issues(client, folder, name, not arguments.no_test, print),
+                        key=lambda issue: issue["line"])
+    elif not arguments.no_images and "docker" not in noted:
+        noted.add("docker")
+        print("Docker is not running, so the image names were not checked (everything else was).")
+
+    print()
+    if not issues:
+        print(name + ": no problems found.")
+        return 0
+
+    fixable = [issue for issue in issues if issue["fix"]]
+    print(name + ": " + str(len(issues)) + " problem(s), " + str(len(fixable)) + " with a fix")
+    print("\n".join("  " + line for line in dockerfix.describe(issues)))
+
+    result = dockerfix.plan(text, issues, relint)
+    # Docker is not asked again for the image names, so the ones without a fix stay in the list.
+    left = [issue for issue in result["remaining"]] + [
+        issue for issue in issues if issue["rule"].startswith("image-") and not issue["fix"]]
+    if not result["applied"] or result["text"] == text:
+        return dockerfix.count_errors(issues)
+    if dockerfix.count_errors(left) > dockerfix.count_errors(issues):
+        print("The proposed fixes would add new errors, so nothing is offered.")
+        return dockerfix.count_errors(issues)
+
+    color = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
+    print()
+    print("\n".join(dockerfix.side_by_side(text, result["text"], dockerfix.terminal_width(), color)))
+    print()
+    print(str(len(result["applied"])) + " fix(es) in the proposed file" +
+          (", " + str(len(left)) + " problem(s) would remain (they need you)." if left else "."))
+
+    if not arguments.yes:
+        if not sys.stdin.isatty():
+            print("Not applied (run this in a terminal to be asked, or add --yes).")
+            return dockerfix.count_errors(issues)
+        try:
+            answer = input("Apply these fixes to " + name + "? A backup is kept. [y/N] ").strip().lower()
+        except EOFError:
+            answer = ""
+        if answer not in ("y", "yes"):
+            print("Nothing was changed.")
+            return dockerfix.count_errors(issues)
+
+    try:
+        backup = dockerfix.apply_to_file(folder, name, original_hash, result["text"])
+    except sourcefix.SourceError as error:
+        print("Not changed: " + str(error))
+        return dockerfix.count_errors(issues)
+    print("Applied. Backup: " + backup)
+    return dockerfix.count_errors(left)
+
+
+def run_test(arguments):
+    """
+    "sentinel test [FOLDER]": checks the Dockerfile before building, shows the proposed fixed file next to yours and
+    applies it when you agree. Exit code: 0 no errors left, 1 errors left, 2 could not check.
+    """
+    from sentinel.recovery import dockerfix, sourcefix
+
+    folder = os.path.realpath(os.path.abspath(os.path.expanduser(arguments.folder)))
+    if not os.path.isdir(folder):
+        print("The folder " + folder + " does not exist.")
+        sys.exit(2)
+
+    names = dockerfix.find_dockerfiles(folder, arguments.file)
+    if not names:
+        print("There is no Dockerfile in " + folder + ". Name it with -f.")
+        sys.exit(2)
+
+    client = None if arguments.no_images else connect_quietly()
+    noted = set()
+    errors = 0
+    try:
+        for name in names:
+            errors += test_one_dockerfile(folder, name, arguments, client, noted)
+    except sourcefix.SourceError as error:
+        print(str(error))
+        sys.exit(2)
+    sys.exit(1 if errors else 0)
+
+
 def stream_docker(command, arguments):
     """
     Runs `command + arguments` (for example `docker build ...`), shows its output as it comes and returns
@@ -608,6 +715,14 @@ def main():
     source_parser.add_argument("--no-test", action="store_true",
                                help="do not pull and test the similar images that are found, only list them")
 
+    test_parser = commands.add_parser("test", help="check your Dockerfile for mistakes before building and offer one fix "
+                                                   "for all of them")
+    test_parser.add_argument("folder", nargs="?", default=".", help="the project folder (default: this folder)")
+    test_parser.add_argument("-f", "--file", help="the Dockerfile to check (default: every Dockerfile in the folder)")
+    test_parser.add_argument("--no-images", action="store_true", help="do not check the image names (works offline)")
+    test_parser.add_argument("--no-test", action="store_true", help="do not pull and test the similar images that are found")
+    test_parser.add_argument("--yes", action="store_true", help="apply the fixes without asking")
+
     # "sentinel build" and "sentinel compose" are handled before the parser runs (see main): their options belong to docker.
     commands.add_parser("build", help="run 'docker build'; if an image does not exist, offer the nearest real ones "
                                       "(options are passed to docker build)", add_help=False)
@@ -651,6 +766,8 @@ def main():
             run_try_image(arguments)
         elif arguments.command == "check-source":
             run_check_source(arguments)
+        elif arguments.command == "test":
+            run_test(arguments)
         elif arguments.command == "gui":
             run_gui(arguments)
         elif arguments.command == "history":
