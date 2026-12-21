@@ -66,7 +66,11 @@ The same app is recognised across new container IDs by Compose project and servi
 | Image name or tag does not exist | **Suggest nearby images** (see below). Nothing is applied. |
 | Env var changed, port taken, guessed fix, missing file or library, crash loop, 3 attempts used | **Alert a human** |
 
-After an action Sentinel waits for 30 s of healthy running, then reports "recovered". A failure within 10 minutes is "failed again" and the next action is tried; after 3 attempts it gives up. A container that crashes more than 5 times in 60 minutes is no longer repaired.
+After an action Sentinel waits for 30 s of healthy running, then reports "recovered". A failure within 10 minutes is "failed again" and the next action is tried; after 3 attempts it gives up. A container that crashes more than 5 times in 60 minutes is no longer repaired. The count and the attempts belong to one image and start command: after a rebuild or a new command, both start fresh.
+
+Before a rollback, Sentinel compares the build steps and start command with the last good run (the base image is left out). At 60% or less (`SENTINEL_ROLLBACK_MATCH`) it is a different app and is only reported. If the log reports a missing or invalid environment variable, a rollback needs more than 80% (`SENTINEL_ROLLBACK_MATCH_ENV`); otherwise it is only reported. The report names the variable either way.
+
+When the log names a missing variable or file, the report offers a one-click fix that adds an `ENV` or `COPY` line to your Dockerfile (backup kept, rebuilt and tested first, put back on failure). A variable's value is then stored in plain text in the Dockerfile and image, so do not use it for real secrets you share or commit.
 
 ### 4. Start-command repair and Source fixes
 

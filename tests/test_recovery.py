@@ -4,6 +4,8 @@ import isolate  # noqa: F401  (must come first: temporary database)
 import os
 import sys
 import unittest
+
+from sentinel.diagnosis import changes
 from unittest import mock
 from datetime import datetime, timedelta
 
@@ -239,7 +241,7 @@ class CrashThresholdTests(unittest.TestCase):
         manager = recovery.RecoveryManager(FakeNotifier(), printer=lambda *_: None)
         manager.read_container = lambda *_: self.fail("must not try to repair")
         now = datetime.now()
-        manager.crash_times["web"] = [now - timedelta(minutes=m) for m in (40, 30, 20, 15, 12)]
+        manager.crash_times[("web", "")] = [now - timedelta(minutes=m) for m in (40, 30, 20, 15, 12)]
         evidence = {"name": "web", "id": "abc", "exit_code": 1, "logs": "", "error": ""}
         manager.handle("crashed", evidence, [{"cause": "x", "fix": "y", "command": ""}])
 
@@ -273,6 +275,94 @@ class QuietPeriodTests(unittest.TestCase):
 
     def test_a_failure_after_a_good_run_is_reported_again(self):
         self.assertEqual(self.failures_reported(True), 2)
+
+
+class RollbackMatchTests(unittest.TestCase):
+    """Missing variables are only reported; rollback needs a close enough match with the last good version."""
+
+    BASE = ["build: ADD alpine /"]
+
+    def version(self, command, *steps):
+        snapshot = {"command": command, "entrypoint": "", "workdir": "/", "_base": self.BASE}
+        snapshot.update({"build: " + step: "f" for step in steps})
+        snapshot["build: ADD alpine /"] = "base"
+        return snapshot
+
+    def match(self, old, new):
+        return changes.similarity(self.version(old), self.version(new))
+
+    def test_a_typo_in_a_two_line_dockerfile_matches(self):
+        self.assertGreater(self.match("/bin/sh -c sleep 3600", "/bin/sh -c slep 3600"), 60)
+        self.assertGreater(self.match("sh app.sh", "shh app.sh"), 60)
+
+    def test_a_different_command_does_not_match(self):
+        self.assertLessEqual(self.match("sh app.sh", "python main.py"), 60)
+        script = 'if [ -z "$DATABASE_URL" ]; then echo "not set"; exit 1; fi; sleep 3600'
+        self.assertLessEqual(self.match("sleep 3600", "/bin/sh -c " + script), 60)
+
+    def test_the_base_image_is_marked_and_not_counted(self):
+        history = [{"Size": 0, "CreatedBy": 'CMD ["sh" "app.sh"]'}, {"Size": 0, "CreatedBy": 'CMD ["/bin/sh"]'},
+                   {"Size": 1, "CreatedBy": "ADD alpine / # buildkit"}]
+        self.assertEqual(changes.build_steps(history, ["sha256:a"])["_base"], self.BASE)
+
+    def decide(self, match, logs=""):
+        diffs = [diff("changed", "command"), diff("changed", "image.id")]
+        return recovery.decide("crashed", evidence(logs=logs), diffs, container(), "sha256:old", [], match=match)
+
+    def test_rollback_needs_more_than_the_threshold(self):
+        self.assertEqual(self.decide(61)["action"], "rollback")
+        self.assertEqual(self.decide(60)["action"], "give_up")
+
+    MISSING = "environment variable DATABASE_URL is not set"
+
+    def test_a_missing_variable_rolls_back_only_above_80(self):
+        self.assertEqual(self.decide(81, self.MISSING)["action"], "rollback")
+        for match in (80, 70, 60, 15, None):
+            result = self.decide(match, self.MISSING)
+            self.assertEqual(result["action"], "give_up", match)
+            self.assertIn("Missing environment variable: DATABASE_URL", result["reason"])
+
+    def test_without_a_missing_variable_above_60_is_enough(self):
+        self.assertEqual(self.decide(70)["action"], "rollback")
+
+
+class NewVersionTests(unittest.TestCase):
+    """A rebuild or a new command is a new problem; the same broken version is not."""
+
+    def setUp(self):
+        class FakeNotifier:
+            def notify(self, *args, **kwargs):
+                pass
+
+        self.manager = recovery.RecoveryManager(FakeNotifier(), lambda text: None)
+        self.reasons = []
+        self.manager.give_up = lambda incident, trigger, reason, *rest, **kw: self.reasons.append(reason)
+        self.manager.read_container = lambda *args: None    # so a fresh problem gives up with "was removed"
+
+    def fail(self, version):
+        self.manager.handle("crashed", dict(evidence(), name="web", version=version), [])
+
+    def fill_crash_count(self, version):
+        self.manager.crash_times[("web", version)] = [datetime.now()] * recovery.CRASH_THRESHOLD
+
+    def test_the_same_version_still_pauses(self):
+        self.fill_crash_count("old")
+        self.fail("old")
+        self.assertIn("auto-recovery is paused", self.reasons[0])
+
+    def test_a_new_version_starts_a_fresh_count(self):
+        self.fill_crash_count("old")
+        self.fail("new")
+        self.assertIn("was removed", self.reasons[0])
+
+    def test_a_new_version_starts_a_new_incident(self):
+        incident = self.manager.get_incident("web", datetime.now())
+        incident.version = "old"
+        incident.tried = ["rollback"]
+        incident.gave_up_at = datetime.now()
+        self.fail("new")
+        self.assertEqual(self.manager.incidents["web"].tried, [])
+        self.assertEqual(len(self.reasons), 1)    # not muted as "already reported"
 
 
 class PullRetryDecisionTests(unittest.TestCase):

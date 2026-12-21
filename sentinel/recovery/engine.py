@@ -21,6 +21,10 @@ MAX_PULL_RETRIES = 2
 # Pull failures that waiting cannot fix, but a nearby real image might.
 SUGGEST_PULL_KINDS = ("not_found", "tag_missing")
 MEMORY_FACTOR = 1.5
+# Roll back only when the failing version is more than this many percent like the last good one.
+ROLLBACK_MATCH = int(os.environ.get("SENTINEL_ROLLBACK_MATCH") or 60)
+# The stricter limit when the log reports a missing or invalid environment variable.
+ROLLBACK_MATCH_ENV = int(os.environ.get("SENTINEL_ROLLBACK_MATCH_ENV") or 80)
 # How long a test copy must run before a repaired start command is trusted.
 REPAIR_TEST_SECONDS = 10
 # Same stability window as the tracker uses for "good" (SENTINEL_STABLE_SECONDS).
@@ -167,7 +171,24 @@ def is_permanent(trigger, evidence):
     return False
 
 
-def decide(trigger, evidence, differences, container, good_image_id, tried, dependency=None):
+def variable_problem(problem):
+    """The report line for a missing or invalid environment variable."""
+    name = problem["name"] or "(the log does not name it)"
+    if problem["kind"] == "missing":
+        return "Missing environment variable: " + name + ". Please check that it exists and has a value."
+    return "Invalid environment variable: " + name + ". Please check its value."
+
+
+def different_app(match, evidence):
+    """The report line when the failing version is too unlike the last good one to roll back."""
+    text = ("The new image looks like a different app: it matches the last good one by " + str(match) + "% (a "
+            "rollback needs more than " + str(ROLLBACK_MATCH) + "%). Nothing was rolled back; fix the error in "
+            "the new image and rebuild.")
+    problem = rules.find_env_problem(rules.get_text(evidence))
+    return text if problem is None else variable_problem(problem) + " " + text
+
+
+def decide(trigger, evidence, differences, container, good_image_id, tried, dependency=None, match=None):
     """
     Choose the recovery action from the trigger, evidence, ranked changes, container, last good image, the actions already
     tried and `dependency` (a down service it depends on, or None). Returns {"action", "reason", ...extra}: restart, raise_memory,
@@ -201,11 +222,28 @@ def decide(trigger, evidence, differences, container, good_image_id, tried, depe
                     memory=new_limit)
 
     top = differences[0] if differences else None
-
-    # 2. A new image build broke it -> roll back to the image that worked.
     can_roll_back = (good_image_id is not None and good_image_id != container["image_id"]
                      and image_was_rebuilt(differences))
-    if can_roll_back and "rollback" not in tried and not (top and is_setting_change(top)):
+    unused = "rollback" not in tried and not (top and is_setting_change(top))
+
+    # 2. Similarity is checked first: a different app is only reported.
+    if can_roll_back and unused and match is not None and match <= ROLLBACK_MATCH:
+        return plan("give_up", different_app(match, evidence))
+
+    # 3. A missing or wrong variable: roll back only a very similar version, otherwise report.
+    problem = rules.find_env_problem(rules.get_text(evidence))
+    if problem is not None:
+        report = variable_problem(problem)
+        if can_roll_back and unused and match is not None and match > ROLLBACK_MATCH_ENV:
+            return plan("rollback", report + " This version is " + str(match) + "% like the last good one, so it "
+                        "is rolled back.", image=good_image_id)
+        if can_roll_back and match is not None:
+            report += (" Nothing was rolled back: this version is " + str(match) + "% like the last good one and "
+                       "needs more than " + str(ROLLBACK_MATCH_ENV) + "%.")
+        return plan("give_up", report)
+
+    # A new image build broke it -> roll back to the image that worked.
+    if can_roll_back and unused:
         cause = changes.describe(top) if top else "The image changed."
         return plan("rollback", "It worked with the previous image. Most likely cause: " + cause,
                     image=good_image_id)
@@ -315,6 +353,7 @@ class Incident:
 
     def __init__(self, name):
         self.name = name
+        self.version = None         # image and command expected to run (collector.version_of)
         self.tried = []
         self.last_failure = None
         self.action_at = None
@@ -334,7 +373,7 @@ class RecoveryManager:
         self.printer = printer
         self.enabled = enabled
         self.incidents = {}
-        self.crash_times = {}      # container name -> times it failed (within CRASH_PERIOD)
+        self.crash_times = {}      # (name, version) -> times it failed (within CRASH_PERIOD)
         self.lock = threading.Lock()
         self.jobs = queue.Queue()
         self.client = None
@@ -427,19 +466,22 @@ class RecoveryManager:
 
         now = datetime.now()
         name = evidence["name"]
+        version = evidence.get("version", "")
         incident = self.get_incident(name, now)
-        if incident.gave_up_at is not None and worked_since(evidence, incident.gave_up_at):
-            # A good run since then: this is a new problem, not the one already reported.
+        # A new image or command, or a good run since giving up: a new problem, not the one already handled.
+        changed = version != "" and incident.version not in (None, "", version)
+        if changed or incident.gave_up_at is not None and worked_since(evidence, incident.gave_up_at):
             with self.lock:
                 incident = self.incidents[name] = Incident(name)
+        incident.version = version
 
         failed_again = len(incident.tried) > 0 or incident.recovered_at is not None
         incident.last_failure = now
         incident.waiting = False
 
         with self.lock:
-            times = recent_crashes(self.crash_times.get(name, []) + [now], now)
-            self.crash_times[name] = times
+            times = recent_crashes(self.crash_times.get((name, version), []) + [now], now)
+            self.crash_times[(name, version)] = times
 
         if incident.gave_up_at is not None and now - incident.gave_up_at < MUTE_AFTER_GIVE_UP:
             self.printer("[recovery] " + name + " failed again; already reported as needing a human.")
@@ -469,10 +511,13 @@ class RecoveryManager:
             good_image_id = None
 
         dependency = self.dependency_cause(container["attrs"])
-        decision = None if dependency else self.try_repair(container["attrs"], evidence, incident.tried)
+        match = tracker.version_match(evidence)
+        report_only = (dependency or rules.find_env_problem(rules.get_text(evidence)) is not None
+                       or match is not None and match <= ROLLBACK_MATCH)
+        decision = None if report_only else self.try_repair(container["attrs"], evidence, incident.tried)
         if decision is None:
             decision = decide(trigger, evidence, differences, container["info"], good_image_id, incident.tried,
-                              dependency)
+                              dependency, match)
         action = decision["action"]
 
         kind = "failed_again" if failed_again else "failed"
@@ -541,6 +586,8 @@ class RecoveryManager:
             incident.kept = None
 
         incident.tried.append(action)
+        # Our own action may have changed the image or command: that is still the same incident.
+        incident.version = self.current_version(name)
         incident.action_at = datetime.now()
 
         detail = decision["reason"] if ok else last_line(output)
@@ -563,6 +610,13 @@ class RecoveryManager:
         self.printer("[recovery] playbook FAILED:\n" + output)
         self.give_up(incident, trigger, "The Ansible playbook '" + action + "' failed: " +
                      last_line(output), cause_lines, findings, "failed_again", name + " recovery failed")
+
+    def current_version(self, name):
+        """The version now running under `name`, or None when it cannot be read."""
+        try:
+            return collector.version_of(self.client.containers.get(name).attrs)
+        except Exception:
+            return None
 
     def try_repair(self, attrs, evidence, tried):
         """
@@ -717,10 +771,14 @@ class RecoveryManager:
     def give_up(self, incident, trigger, reason, cause_lines, findings, kind=None, title=None, headline=None):
         incident.gave_up_at = datetime.now()
         incident.waiting = False
-        self.record(incident.name, "incident", "gave_up", len(incident.tried), reason)
         fix = ""
         if findings:
             fix = "Suggested fix: " + findings[0]["fix"]
+            if findings[0].get("command"):
+                fix += " Run: " + findings[0]["command"]
+        if trigger == "unhealthy":
+            fix += " One-click fix: run 'sentinel gui' and open this container's report."
+        self.record(incident.name, "incident", "gave_up", len(incident.tried), (reason + " " + fix).strip())
         tried = ""
         if incident.tried:
             tried = "Already tried: " + ", ".join(label(a) for a in incident.tried) + "."

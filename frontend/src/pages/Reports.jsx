@@ -1,7 +1,10 @@
 // Recovery reports: every diagnosed problem (a list), and one report in full (your "recovery report" screen).
 
 import { get } from '../api.js'
+import DockerfileView from '../DockerfileView.jsx'
+import HealthFix from '../HealthFix.jsx'
 import QuickFix from '../QuickFix.jsx'
+import SourceAdd from '../SourceAdd.jsx'
 import { Card, CopyLine, Empty, Lamp, Loading, LoadError } from '../components.jsx'
 import { archivedOwner, formatTime, parseChange, plainText, resultLabel, resultTone, sentence, shorten, splitFindings, stepTitle } from '../format.js'
 import { LIVE_MS, usePolling } from '../hooks.js'
@@ -160,6 +163,11 @@ function Report({ id }) {
         ) : null}
 
         <section>
+          <h2 className="step">Dockerfile: before and now</h2>
+          <DockerfileView id={ticket.id} />
+        </section>
+
+        <section>
           <h2 className="step">{change ? '3' : '2'}. Suggested fix</h2>
           {fixes.length === 0 ? <p>No specific fix is known for this problem. The container logs below are the best place to start.</p> : null}
           {fixes.map((item, index) => (
@@ -169,6 +177,8 @@ function Report({ id }) {
             </div>
           ))}
           <QuickFix ticket={ticket} />
+          <SourceAdd id={ticket.id} />
+          {ticket.trigger === 'unhealthy' ? <HealthFix id={ticket.id} /> : null}
         </section>
 
         <section>

@@ -138,12 +138,16 @@ class EnvironmentVariableTests(unittest.TestCase):
         self.assertIn("PORT", findings[0]["cause"])
         self.assertIn("cannot accept", findings[0]["cause"])
 
+    def test_suggested_command_leaves_the_value_to_the_user(self):
+        command = rules.check_environment(make_evidence(logs="KeyError: 'DATABASE_URL'"))[0]["command"]
+
+        self.assertIn("docker run -d --name web -e DATABASE_URL='<value>'", command)
+
     def test_suggested_command_lists_names_only_never_values(self):
-        findings = rules.check_environment(make_evidence(logs="KeyError: 'DATABASE_URL'"))
+        findings = rules.check_environment(make_evidence(logs="environment variable is not set"))
 
         # "cut -d= -f1" keeps only what is before the "=", so secrets are not printed.
         self.assertIn("cut -d= -f1", findings[0]["command"])
-        self.assertIn("docker inspect web", findings[0]["command"])
 
     def test_container_name_is_quoted_in_the_command(self):
         evidence = make_evidence(name="a; rm -rf x", logs="KeyError: 'DATABASE_URL'")
@@ -388,6 +392,29 @@ class LastLogLineTests(unittest.TestCase):
 
     def test_a_single_line_without_newline(self):
         self.assertEqual(rules.last_log_line("only line"), "only line")
+
+
+class HealthCheckAdviceTest(unittest.TestCase):
+    def advice(self, command, exit_code=1, output=""):
+        return rules.explain_health_check("web", {"command": command, "exit_code": exit_code, "output": output})
+
+    def test_check_that_can_never_pass(self):
+        finding = self.advice("exit 1")
+        self.assertIn("can never pass", finding["fix"])
+        self.assertEqual(finding["command"], "")
+
+    def test_missing_program(self):
+        finding = self.advice("curl -f localhost", 127, "sh: curl: not found")
+        self.assertIn("does not have", finding["fix"])
+        self.assertEqual(finding["command"], "docker exec web sh -c 'curl -f localhost'")
+
+    def test_nothing_listening(self):
+        finding = self.advice("wget localhost:81", 1, "wget: can't connect to remote host: Connection refused")
+        self.assertIn("port", finding["fix"])
+
+    def test_secrets_are_hidden(self):
+        finding = self.advice("check --password=hunter2")
+        self.assertNotIn("hunter2", finding["cause"] + finding["command"])
 
 
 if __name__ == "__main__":

@@ -186,6 +186,14 @@ def change_analysis(evidence):
     return ranked, good["data"].get("image.id")
 
 
+def version_match(evidence):
+    """How alike the failing version and the last good one are (0 to 100), or None."""
+    if "app_key" not in evidence:
+        return None
+    good, data = load_runs(evidence)
+    return None if good is None else changes.similarity(good["data"], data)
+
+
 def diagnose_with_history(evidence):
     """
     The normal rules, plus "what changed since it last worked?" when there is an earlier good run. Real changes
@@ -203,5 +211,17 @@ def diagnose_with_history(evidence):
         if is_generic and len(change_finding["details"]) > 0:
             continue
         result.append(finding)
+
+    text = rules.get_text(evidence)
+    if rules.find_env_problem(text) is not None or rules.find_missing_file(text):
+        # The log names the problem: show it first, ahead of the list of changes.
+        result.sort(key=lambda item: item is change_finding)
+    elif len(result) == 1 and change_finding["details"]:
+        # No rule matched: still state the error and a fix, not only what changed.
+        error = rules.redact(rules.last_log_line(rules.get_text(evidence)))
+        cause = "The container failed with exit code " + str(evidence["exit_code"]) + "."
+        if error:
+            cause += " It said: \"" + error + "\""
+        result.append(rules.make_finding(cause, change_finding["fix"]))
 
     return result

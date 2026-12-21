@@ -41,6 +41,13 @@ FIELDS = [
     {"key": "crash_period_minutes", "env": "SENTINEL_CRASH_PERIOD_MINUTES", "type": "float", "secret": False,
      "default": 60, "min": 1, "max": 1440, "label": "Period for counting crashes (minutes)",
      "group": "recovery", "help": ""},
+    {"key": "rollback_match_percent", "env": "SENTINEL_ROLLBACK_MATCH", "type": "int", "secret": False,
+     "default": 60, "min": 0, "max": 100, "label": "Match needed to roll back (%)",
+     "group": "recovery", "help": "Roll back only when the failing version is more than this much like the last "
+     "good one. 0 rolls back unless nothing matches."},
+    {"key": "rollback_match_env_percent", "env": "SENTINEL_ROLLBACK_MATCH_ENV", "type": "int", "secret": False,
+     "default": 80, "min": 0, "max": 100, "label": "Match needed to roll back a missing variable (%)",
+     "group": "recovery", "help": "When a variable is missing or invalid, roll back only above this."},
     {"key": "memory_interval", "env": "SENTINEL_MEMORY_INTERVAL", "type": "int", "secret": False,
      "default": 30, "min": 5, "max": 3600, "label": "Seconds between memory checks",
      "group": "recovery", "help": ""},
@@ -305,5 +312,7 @@ def apply_limits():
     tracker.GOOD_AFTER_SECONDS = float(number_setting("stable_seconds"))
     engine.RECOVERED_AFTER = tracker.GOOD_AFTER_SECONDS
     engine.INCIDENT_WINDOW = timedelta(minutes=float(number_setting("incident_minutes")))
+    engine.ROLLBACK_MATCH = int(number_setting("rollback_match_percent"))
+    engine.ROLLBACK_MATCH_ENV = int(number_setting("rollback_match_env_percent"))
     engine.CRASH_THRESHOLD = int(number_setting("crash_threshold"))
     engine.CRASH_PERIOD = timedelta(minutes=float(number_setting("crash_period_minutes")))

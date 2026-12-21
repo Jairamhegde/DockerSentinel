@@ -21,7 +21,9 @@ import docker
 from sentinel import config
 from sentinel.monitoring import tracker
 from sentinel.notifications import desktop, notifier, webhook
-from sentinel.recovery import automation, preflight, sourcecheck, sourcefix
+from sentinel.diagnosis import dockerview, rules
+from sentinel.diagnosis.redact import redact
+from sentinel.recovery import automation, healthfix, preflight, sourceadd, sourcecheck, sourcefix
 from sentinel.storage import store
 
 
@@ -214,6 +216,11 @@ class ApiServer:
             ("GET", r"/api/containers", self.get_containers),
             ("GET", r"/api/tickets", self.get_tickets),
             ("GET", r"/api/tickets/(\d+)", self.get_ticket),
+            ("GET", r"/api/tickets/(\d+)/health-fix", self.get_health_fix),
+            ("POST", r"/api/tickets/(\d+)/health-fix", self.post_health_fix),
+            ("GET", r"/api/tickets/(\d+)/source-add", self.get_source_add),
+            ("POST", r"/api/tickets/(\d+)/source-add", self.post_source_add),
+            ("GET", r"/api/tickets/(\d+)/dockerfiles", self.get_dockerfiles),
             ("GET", r"/api/actions", self.get_actions),
             ("GET", r"/api/events", self.get_events),
             ("GET", r"/api/settings", self.get_settings),
@@ -324,6 +331,172 @@ class ApiServer:
         if ticket is None:
             raise ApiError(404, "There is no ticket #" + ticket_id + ".")
         return 200, {"ticket": ticket}
+
+    def get_health_fix(self, query, body, ticket_id):
+        """GET /api/tickets/<id>/health-fix?folder=: the HEALTHCHECK line, a suggested check and the running job."""
+        ticket = self.get_ticket(query, body, ticket_id)[1]["ticket"]
+        view = {"line": "", "hash": "", "suggested": "", "problem": "", "job": self.fixes.get("health-" + ticket_id)}
+        folder = (query.get("folder") or [""])[0]
+        if not folder:
+            return 200, view
+        try:
+            folder = sourcefix.check_folder(folder)
+            text = sourcefix.read_file(folder, sourcefix.DOCKERFILE)
+            _, edit = healthfix.plan_change(text, "")
+        except (sourcefix.SourceError, OSError) as error:
+            view["problem"] = str(error)
+            return 200, view
+        view.update(line=redact(edit["before"]), hash=sourcefix.fingerprint(text))
+        try:
+            image = self.docker_factory().images.get(ticket["image"])
+            view["suggested"] = healthfix.suggest_command(image.attrs["Config"].get("ExposedPorts"))
+        except Exception:
+            pass        # no suggestion: the user writes the command
+        return 200, view
+
+    def post_health_fix(self, query, body, ticket_id):
+        """POST {"folder", "command", "hash", "confirm": true}: apply in the background ("" turns the check off)."""
+        ticket = self.get_ticket(query, body, ticket_id)[1]["ticket"]
+        options = need_object(body)
+        if options.get("confirm") is not True:
+            raise ApiError(400, "Confirm the change first.")
+        command, expected = options.get("command"), options.get("hash")
+        if not isinstance(command, str) or not isinstance(expected, str):
+            raise ApiError(400, "Choose the folder and the command first.")
+        try:
+            folder = sourcefix.check_folder(options.get("folder"))
+        except sourcefix.SourceError as error:
+            raise ApiError(400, str(error))
+
+        with self.checks_lock:
+            if self.fix_running():
+                raise ApiError(409, "Another fix is still running.")
+            job = {"state": "running", "message": "Starting"}
+            self.fixes["health-" + ticket_id] = job
+        args = (ticket["container_name"], folder, command, expected, job)
+        threading.Thread(target=self.run_health_fix, args=args, daemon=True).start()
+        return 202, {"job": job}
+
+    def run_health_fix(self, container, folder, command, expected, job):
+        """Thread body of post_health_fix."""
+        def progress(text):
+            job["message"] = text
+
+        try:
+            job["message"] = healthfix.apply(self.docker_factory(), container, folder, command, expected, progress)
+            job["state"] = "done"
+        except sourcefix.SourceError as error:
+            job.update(state="failed", message=str(error))
+        except Exception as error:
+            job.update(state="failed", message="Something went wrong: " + type(error).__name__ + ": " + str(error))
+        store.save_event("info", "source-fix", container + ": " + job["message"][:500])
+
+    def get_dockerfiles(self, query, body, ticket_id):
+        """GET /api/tickets/<id>/dockerfiles?folder=: the last good and the failing Dockerfile, line by line."""
+        ticket = self.get_ticket(query, body, ticket_id)[1]["ticket"]
+        view = {"rows": [], "before_title": "", "base": "", "problem": "", "file": "", "file_problem": ""}
+
+        folder = (query.get("folder") or [""])[0]
+        if folder:
+            try:
+                text = sourcefix.read_file(sourcefix.check_folder(folder), sourcefix.DOCKERFILE)
+                view["file"] = "\n".join(dockerview.mask(line) for line in text.splitlines())
+            except (sourcefix.SourceError, OSError) as error:
+                view["file_problem"] = str(error)
+
+        bad = store.get_snapshot(ticket.get("container_id"))
+        if bad is None:
+            view["problem"] = "The settings of this run were not saved, so there is nothing to compare."
+            return 200, view
+        good = store.good_snapshot_before(bad["app_key"], ticket["detected_at"])
+        if good is None:
+            return 200, view
+
+        (old_base, old), (new_base, new) = [self.image_lines(data) for data in (good["data"], bad["data"])]
+        rows = dockerview.side_by_side(old, new)
+        view["rows"] = dockerview.mark_changed_files(rows, good["data"], bad["data"])
+        view["before_title"] = "Last good run, " + good["taken_at"].replace("T", " ")[:16]
+        view["base"] = "The base image is the same." if old_base == new_base else "The base image changed."
+        return 200, view
+
+    def image_lines(self, data):
+        """Dockerfile lines of a snapshot's image, from the image while it exists."""
+        try:
+            return dockerview.from_history(self.docker_factory().api.history(data["image.id"]))
+        except Exception:
+            return dockerview.from_snapshot(data)
+
+    def missing_thing(self, ticket):
+        """("env", variable) or ("file", name) the ticket's log asks for, or ("", "")."""
+        text = str(ticket.get("logs") or "") + "\n" + str(ticket.get("error") or "")
+        problem = rules.find_env_problem(text)
+        if problem is not None:
+            return ("env", problem["name"]) if problem["name"] else ("", "")
+        name = rules.find_missing_file(text)
+        return ("file", name) if name else ("", "")
+
+    def get_source_add(self, query, body, ticket_id):
+        """GET /api/tickets/<id>/source-add?folder=: what is missing and the line that would be added."""
+        ticket = self.get_ticket(query, body, ticket_id)[1]["ticket"]
+        kind, name = self.missing_thing(ticket)
+        view = {"kind": kind, "name": name, "line": "", "hash": "", "problem": "",
+                "job": self.fixes.get("add-" + ticket_id)}
+        folder = (query.get("folder") or [""])[0]
+        if not kind or not folder:
+            return 200, view
+        try:
+            folder = sourcefix.check_folder(folder)
+            text = sourcefix.read_file(folder, sourcefix.DOCKERFILE)
+            if kind == "file":
+                view["line"] = sourceadd.plan_copy(text, folder, name)[1]["after"]
+            view["hash"] = sourcefix.fingerprint(text)
+        except (sourcefix.SourceError, OSError) as error:
+            view["problem"] = str(error)
+        return 200, view
+
+    def post_source_add(self, query, body, ticket_id):
+        """POST {"folder", "value", "hash", "confirm": true}: add the line to the Dockerfile in the background."""
+        ticket = self.get_ticket(query, body, ticket_id)[1]["ticket"]
+        kind, name = self.missing_thing(ticket)
+        options = need_object(body)
+        if options.get("confirm") is not True:
+            raise ApiError(400, "Confirm the change first.")
+        value, expected = options.get("value", ""), options.get("hash")
+        if not kind or not isinstance(value, str) or not isinstance(expected, str):
+            raise ApiError(400, "Choose the folder first.")
+        try:
+            folder = sourcefix.check_folder(options.get("folder"))
+        except sourcefix.SourceError as error:
+            raise ApiError(400, str(error))
+
+        def change(text):
+            if kind == "env":
+                return sourceadd.plan_env(text, name, value)[0]
+            return sourceadd.plan_copy(text, folder, name)[0]
+
+        with self.checks_lock:
+            if self.fix_running():
+                raise ApiError(409, "Another fix is still running.")
+            job = {"state": "running", "message": "Starting"}
+            self.fixes["add-" + ticket_id] = job
+        args = (ticket["container_name"], folder, change, expected, value, job)
+        threading.Thread(target=self.run_source_add, args=args, daemon=True).start()
+        return 202, {"job": job}
+
+    def run_source_add(self, container, folder, change, expected, secret, job):
+        """Thread body of post_source_add. The typed value is never stored or logged."""
+        def progress(text):
+            job["message"] = text
+
+        try:
+            job["message"] = sourceadd.apply(self.docker_factory(), container, folder, change, expected,
+                                             progress, secret)
+            job["state"] = "done"
+        except sourcefix.SourceError as error:
+            job.update(state="failed", message=str(error))
+        except Exception as error:
+            job.update(state="failed", message="Something went wrong: " + type(error).__name__)
+        store.save_event("info", "source-fix", container + ": " + job["message"][:500])
 
     def get_actions(self, query, body):
         """GET /api/actions?limit=100: what Sentinel did to recover containers."""
