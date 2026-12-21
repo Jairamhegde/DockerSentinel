@@ -4,7 +4,9 @@ running) and scan_failed_starts (containers that never started). Problems go to 
 `on_problem(trigger, evidence)`, so this file does not decide what happens next.
 """
 
+import json
 import posixpath
+import shlex
 import tarfile
 import threading
 import time
@@ -74,6 +76,26 @@ def list_files(client, container_id, directory):
     return names
 
 
+def health_check(attrs):
+    """The health check command (as a shell line) and the result of its last run."""
+    test = ((attrs.get("Config") or {}).get("Healthcheck") or {}).get("Test") or []
+    command = ""
+    if test[:1] == ["CMD-SHELL"]:
+        command = " ".join(test[1:])
+    elif test[:1] == ["CMD"]:
+        command = " ".join(shlex.quote(part) for part in test[1:])
+
+    log = (attrs["State"].get("Health") or {}).get("Log") or []
+    last = log[-1] if log else {}
+    return {"command": command, "exit_code": last.get("ExitCode"), "output": (last.get("Output") or "").strip()}
+
+
+def version_of(attrs):
+    """What the container runs: image id and start command. A rebuild or a new command changes it."""
+    config = attrs.get("Config") or {}
+    return json.dumps([attrs.get("Image"), config.get("Entrypoint"), config.get("Cmd")])
+
+
 def get_evidence(client, container_id):
     """
     Collect everything we know about one container. Returns None if it no longer exists (for example started
@@ -105,6 +127,8 @@ def get_evidence(client, container_id):
         "oom_killed": state["OOMKilled"],
         "error": state["Error"],
         "health": health,
+        "health_check": health_check(container.attrs),
+        "version": version_of(container.attrs),
         "restart_count": container.attrs["RestartCount"],
         "finished_at": state["FinishedAt"],
         "logs": logs,

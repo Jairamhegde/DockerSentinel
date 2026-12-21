@@ -7,6 +7,9 @@ import difflib
 import re
 import shlex
 
+from sentinel.diagnosis.redact import redact
+import shlex
+
 
 def get_text(evidence):
     """
@@ -219,13 +222,56 @@ def check_environment(evidence):
         return [make_finding(cause, fix, command)]
 
     if name != "":
-        cause = "The app needs the environment variable " + name + ", but it is not set (or it is empty)."
+        cause = ("Missing environment variable: " + name + ". The app needs it, but it is not set or is empty. "
+                 "Please check that the variable exists.")
     else:
-        cause = "The app reported a missing environment variable (the log does not say which one)."
+        cause = ("Missing environment variable (the log does not say which one). Please check that the variables "
+                 "your app needs exist.")
 
-    fix = "Set it and start the container again. " + how_to_set
+    if name == "":
+        return [make_finding(cause, "Set it and start the container again. " + how_to_set, command)]
+
+    # The command that fixes it; the user fills in the value.
+    image = str(evidence.get("image") or "IMAGE")
+    command = ("docker rm -f " + container + " && docker run -d --name " + container + " -e " + name +
+               "='<value>' " + shlex.quote(image))
+    fix = ("Set " + name + " and start the container again with -e " + name + "=value: put your value in the "
+           "command below and add the -p and -v options you used before. With Compose, add " + name + " under 'environment:' and run "
+           "docker compose up -d. The report also has a one-click fix.")
 
     return [make_finding(cause, fix, command)]
+
+
+# A file the app looked for and did not find. Group 1 is the file (it needs an extension).
+_FILE_NAME = r"([\w./-]+\.[A-Za-z0-9]{1,8})"
+MISSING_FILE_PATTERNS = [
+    re.compile(r"No such file or directory: '" + _FILE_NAME + "'"),
+    re.compile(r"open (?:file )?'?" + _FILE_NAME + r"'?.{0,30}No such file or directory"),
+    re.compile(_FILE_NAME + r"['\"]?:? (?:No such file or directory|(?:file )?not found)"),
+]
+
+
+def find_missing_file(text):
+    """The file the log says is not there, or ""."""
+    for pattern in MISSING_FILE_PATTERNS:
+        match = pattern.search(text or "")
+        if match:
+            return match.group(1)
+    return ""
+
+
+def check_missing_file(evidence):
+    """Explains a container that stops because a file is not in the image."""
+    name = find_missing_file(get_text(evidence))
+    if name == "":
+        return []
+
+    return [make_finding(
+        "The app could not find the file " + name + ".",
+        "Copy it into the image: add 'COPY " + name.rsplit("/", 1)[-1] + " " +
+        (name if name.startswith("/") else "./" + name) + "' to the Dockerfile and rebuild, or use the one-click "
+        "fix in this report.",
+    )]
 
 
 # Image pull failure
@@ -619,13 +665,52 @@ def check_health(evidence):
         ))
 
     if evidence["health"] == "unhealthy":
-        findings.append(make_finding(
-            "The container is running, but its health check keeps failing.",
-            "See the output of the last health checks:",
-            "docker inspect " + name + " --format '{{json .State.Health.Log}}'",
-        ))
+        # First, so the alert explains the health check and not some older log line.
+        findings.insert(0, explain_health_check(name, evidence.get("health_check") or {}))
 
     return findings
+
+
+# A health check such as "exit 1" or "false" fails whatever the app does.
+ALWAYS_FAILS = re.compile(r"^\s*(exit\s+[1-9]\d*|(/usr)?(/bin/)?false)\s*;?\s*$")
+
+
+def explain_health_check(name, check):
+    """One finding that says why the health check fails and what to change."""
+    command = redact(check.get("command", ""))
+    exit_code = check.get("exit_code")
+    output = redact(last_log_line(check.get("output", "")))
+    low = output.lower()
+    cause = "The container is running, but its health check keeps failing."
+    run = "docker inspect " + name + " --format '{{json .State.Health.Log}}'"
+    edit = " Edit HEALTHCHECK in the Dockerfile (or 'healthcheck:' in docker-compose.yml), then recreate the container."
+
+    if command:
+        cause += " Check: " + command
+        if exit_code is not None:
+            cause += " (exit code " + str(exit_code) + ")."
+        if output:
+            cause += " It printed: \"" + output + "\""
+        run = "docker exec " + name + " sh -c " + shlex.quote(command)
+
+    if ALWAYS_FAILS.match(command):
+        fix = ("This check can never pass: '" + command.strip() + "' always fails. Replace it with a real test of "
+               "your app (for a web app: wget -q --spider http://localhost:PORT/ || exit 1), or remove it." + edit)
+        run = ""
+    elif exit_code == 127 or "not found" in low and "404" not in low:
+        fix = "The check uses a program or file the image does not have. Install it, or use one that exists." + edit
+    elif "connection refused" in low or "can't connect" in low or "couldn't connect" in low:
+        fix = ("Nothing answers at the address the check uses. Make the port in the check match the one the app "
+               "listens on; if the app is only slow to start, add --start-period." + edit)
+    elif "exceeded timeout" in low:
+        fix = "The check takes longer than its time limit. Raise --timeout, or make the check faster." + edit
+    elif command:
+        fix = ("Run the check yourself and fix what it reports in the app. If the app is fine, the check is "
+               "wrong." + edit)
+    else:
+        fix = "See the output of the last health checks:"
+
+    return make_finding(cause, fix, run)
 
 
 # Colour codes that many apps print in their logs, for example "\x1b[31m".
@@ -709,6 +794,7 @@ def diagnose(evidence):
     findings.extend(check_exit_code(evidence))
     findings.extend(check_messages(evidence))
     findings.extend(check_environment(evidence))
+    findings.extend(check_missing_file(evidence))
     findings.extend(check_image_pull(evidence))
     findings.extend(check_health(evidence))
 

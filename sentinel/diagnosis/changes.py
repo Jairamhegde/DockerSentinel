@@ -4,6 +4,7 @@ key/value pairs), compare (diff against the last good run), rank (score each cha
 Pure logic: no Docker, no database.
 """
 
+import difflib
 import hashlib
 import re
 
@@ -102,6 +103,18 @@ def clean_step(created_by):
     return text
 
 
+def base_end(words):
+    """
+    Index of the base image's last step (-1 when unknown), from the instruction words oldest first: the last CMD
+    that something later builds on or replaces.
+    """
+    end = -1
+    for index, word in enumerate(words):
+        if word == "CMD" and set(words[index + 1:]) & {"CMD", "RUN", "COPY", "ADD", "WORKDIR"}:
+            end = index
+    return end
+
+
 def build_steps(history, layers):
     """
     Turn the image history (NEWEST first) and layers (OLDEST first) into "build: <step>" keys with a fingerprint of the
@@ -119,8 +132,13 @@ def build_steps(history, layers):
 
     steps = {}
     layer_number = 0
+    base = []
 
-    for entry in oldest_first:
+    # The base image ends at the last CMD that something later builds on or replaces.
+    words = [(clean_step(entry["CreatedBy"]).split() or [""])[0].upper() for entry in oldest_first]
+    last_base = base_end(words)
+
+    for index, entry in enumerate(oldest_first):
         fingerprint = "no files"
 
         if entry["Size"] > 0:
@@ -139,6 +157,11 @@ def build_steps(history, layers):
             continue
 
         steps["build: " + text] = fingerprint
+        if index <= last_base:
+            base.append("build: " + text)
+
+    if base:
+        steps["_base"] = base
 
     return steps
 
@@ -210,6 +233,39 @@ def flatten(attrs, build=None):
             snapshot[key] = build[key]
 
     return snapshot
+
+
+def own_steps(snapshot, base):
+    """The user's own build steps and start settings as (instruction, text) pairs, without punctuation."""
+    steps = [tuple(key[len("build: "):].partition(" ")[::2])
+             for key in snapshot if key.startswith("build: ") and key not in base]
+
+    command = snapshot.get("command", "")
+    if command.startswith("/bin/sh -c "):
+        command = command[len("/bin/sh -c "):]
+    steps.append(("CMD", command))
+    steps.append(("ENTRYPOINT", snapshot.get("entrypoint", "")))
+    if snapshot.get("workdir") not in (None, "", "/"):
+        steps.append(("WORKDIR", snapshot["workdir"]))
+
+    return [(word, " ".join(re.sub(r'[\[\]",]', "", text).split())) for word, text in steps if text]
+
+
+def similarity(good, bad):
+    """
+    How alike two versions of an app are, 0 to 100, or None when there is nothing to compare. Each step is matched
+    with the closest step of the same instruction, so a typo costs little even in a two-line Dockerfile.
+    """
+    base = set(good.get("_base") or []) | set(bad.get("_base") or [])
+    old, new = own_steps(good, base), own_steps(bad, base)
+    if not old or not new:
+        return None
+
+    total = 0
+    for word, text in old:
+        total += max([difflib.SequenceMatcher(None, text, other, autojunk=False).ratio()
+                      for name, other in new if name == word] or [0])
+    return round(100 * total / max(len(old), len(new)))
 
 
 def compare(good, bad):

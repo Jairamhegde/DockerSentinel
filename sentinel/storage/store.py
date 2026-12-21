@@ -9,6 +9,8 @@ import os
 import sqlite3
 from datetime import datetime, timedelta
 
+from sentinel.diagnosis.redact import has_secret, redact, redact_all, redact_snapshot
+
 
 def default_data_dir():
     """
@@ -470,10 +472,10 @@ def save_diagnosis(trigger, evidence, findings):
         trigger,
         evidence["exit_code"],
         int(evidence["oom_killed"]),
-        evidence["error"],
+        redact(evidence["error"]),
         evidence["finished_at"],
-        json.dumps(findings),
-        evidence["logs"],
+        json.dumps(redact_all(findings)),
+        redact(evidence["logs"]),
     )
 
     cursor = connection.execute(
@@ -561,7 +563,7 @@ def save_action(container, action, result, attempt=0, detail=""):
     connection = connect()
     connection.execute(
         "INSERT INTO actions (at, container, action, attempt, result, detail) VALUES (?, ?, ?, ?, ?, ?)",
-        (datetime.now().isoformat(timespec="seconds"), container, action, attempt, result, detail[:1000]),
+        (datetime.now().isoformat(timespec="seconds"), container, action, attempt, result, redact(detail)[:1000]),
     )
     connection.commit()
     connection.close()
@@ -582,8 +584,10 @@ def save_correction(container, image, old, new, reason, suggested_folder=""):
     """
     Remember a corrected start command (one per container, the newest wins).
     old / new are {"command": [...] or None, "entrypoint": [...] or None}.
-    The source folder the user chose for this container is kept.
+    The source folder the user chose for this container is kept. A command holding a secret is not saved.
     """
+    if any(has_secret(command[key]) for command in (old, new) for key in ("command", "entrypoint")):
+        return
     connection = connect()
     connection.execute(
         "INSERT INTO corrections (at, container, image, old_command, new_command, reason, suggested) "
@@ -759,7 +763,7 @@ def save_event(level, source, message):
     connection = connect()
     cursor = connection.execute(
         "INSERT INTO events (at, level, source, message) VALUES (?, ?, ?, ?)",
-        (datetime.now().isoformat(timespec="seconds"), level, source, message[:2000]),
+        (datetime.now().isoformat(timespec="seconds"), level, source, redact(message)[:2000]),
     )
     connection.execute("DELETE FROM events WHERE id <= ?", (cursor.lastrowid - MAX_EVENTS,))
     connection.commit()
@@ -781,11 +785,22 @@ def load_events(limit=200, after_id=0):
     return [dict(row) for row in rows]
 
 
+def good_snapshot_before(app_key, moment):
+    """The newest "good" snapshot of the app taken at or before `moment`, or None."""
+    connection = connect()
+    row = connection.execute(
+        "SELECT taken_at, data FROM snapshots WHERE app_key = ? AND status = 'good' AND taken_at <= ? "
+        "ORDER BY taken_at DESC, id DESC LIMIT 1", (app_key, moment)).fetchone()
+    connection.close()
+    return None if row is None else {"taken_at": row["taken_at"], "data": json.loads(row["data"])}
+
+
 def save_snapshot(app_key, container_id, data):
     """
     Save the settings of a container that just started, as a "candidate". If it already has a snapshot, "good" stays
     good (a restart does not undo that it worked); anything else becomes a fresh candidate.
     """
+    data = redact_snapshot(data)
     connection = connect()
     now = datetime.now().isoformat(timespec="seconds")
 
