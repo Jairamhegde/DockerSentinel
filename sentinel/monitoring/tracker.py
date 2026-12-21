@@ -14,6 +14,7 @@ import docker
 from sentinel.diagnosis import changes
 from sentinel.monitoring import collector, naming
 from sentinel.diagnosis import rules
+from sentinel.diagnosis.redact import redact_snapshot
 from sentinel.storage import store
 
 
@@ -168,7 +169,7 @@ def load_runs(evidence):
     if good is None:
         return None, None
 
-    return good, data
+    return good, redact_snapshot(data)
 
 
 def change_analysis(evidence):
@@ -182,6 +183,7 @@ def change_analysis(evidence):
         return [], None
 
     differences = changes.remove_rebuild_noise(changes.compare(good["data"], data))
+    changes.mark_image_env(differences, good["data"], data)
     ranked = changes.rank(differences, evidence)
     return ranked, good["data"].get("image.id")
 

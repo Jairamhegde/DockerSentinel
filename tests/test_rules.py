@@ -141,7 +141,7 @@ class EnvironmentVariableTests(unittest.TestCase):
     def test_suggested_command_leaves_the_value_to_the_user(self):
         command = rules.check_environment(make_evidence(logs="KeyError: 'DATABASE_URL'"))[0]["command"]
 
-        self.assertIn("docker run -d --name web -e DATABASE_URL='<value>'", command)
+        self.assertIn("docker run -d --name web-fixed -e DATABASE_URL='<value>'", command)
 
     def test_suggested_command_lists_names_only_never_values(self):
         findings = rules.check_environment(make_evidence(logs="environment variable is not set"))
@@ -153,7 +153,7 @@ class EnvironmentVariableTests(unittest.TestCase):
         evidence = make_evidence(name="a; rm -rf x", logs="KeyError: 'DATABASE_URL'")
         command = rules.check_environment(evidence)[0]["command"]
 
-        self.assertIn("'a; rm -rf x'", command)
+        self.assertIn("'a; rm -rf x-fixed'", command)
 
     def test_check_survives_missing_or_none_fields(self):
         self.assertEqual(rules.check_environment({}), [])

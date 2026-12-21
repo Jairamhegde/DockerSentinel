@@ -95,7 +95,7 @@ def plan_copy(text, folder, missing):
     return changed, {"line": number, "after": line}
 
 
-def apply(client, container_name, folder, change, expected_hash, progress=lambda text: None, secret=""):
+def apply(client, container_name, folder, change, expected_hash, progress=lambda text: None, secret="", variable=""):
     """
     Write change(text) to the Dockerfile, build, test and replace the container. Returns a message or raises
     SourceError. `secret` (a typed value) is masked in everything returned.
@@ -107,12 +107,12 @@ def apply(client, container_name, folder, change, expected_hash, progress=lambda
         return message.replace(escaped, "***").replace(secret, "***")
 
     try:
-        return mask(_apply(client, container_name, folder, change, expected_hash, progress))
+        return mask(_apply(client, container_name, folder, change, expected_hash, progress, variable))
     except SourceError as error:
         raise SourceError(mask(str(error))) from None
 
 
-def _apply(client, container_name, folder, change, expected_hash, progress):
+def _apply(client, container_name, folder, change, expected_hash, progress, variable):
     name = sourcefix.DOCKERFILE
     text = sourcefix.read_file(folder, name)
     if sourcefix.fingerprint(text) != expected_hash:
@@ -142,7 +142,7 @@ def _apply(client, container_name, folder, change, expected_hash, progress):
 
         progress("Testing " + tag + " on a copy")
         image_config = client.images.get(attrs["Image"]).attrs.get("Config") or {}
-        settings = preflight.candidate_settings(attrs, image_config)
+        settings = preflight.candidate_settings(preflight.without_env(attrs, variable), image_config)
         result = preflight.run_candidate(client, tag, settings, TEST_SECONDS, base=container_name)
         if not result["passed"]:
             raise SourceError("The new image failed the test (" + result["reason"] + "), so the file was put back "
@@ -153,7 +153,7 @@ def _apply(client, container_name, folder, change, expected_hash, progress):
             sourcefix.write_file(path, text)
 
     progress("Replacing " + container_name)
-    ok, message = preflight.replace_container(client, container_name, tag)
+    ok, message = preflight.replace_container(client, container_name, tag, variable)
     if not ok:
         raise SourceError("The file is fixed and " + tag + " passed the test, but " + message)
     return "Fixed " + path + " and " + message + saved

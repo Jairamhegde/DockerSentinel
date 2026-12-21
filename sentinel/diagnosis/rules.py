@@ -8,7 +8,6 @@ import re
 import shlex
 
 from sentinel.diagnosis.redact import redact
-import shlex
 
 
 def get_text(evidence):
@@ -233,11 +232,12 @@ def check_environment(evidence):
 
     # The command that fixes it; the user fills in the value.
     image = str(evidence.get("image") or "IMAGE")
-    command = ("docker rm -f " + container + " && docker run -d --name " + container + " -e " + name +
+    command = ("docker run -d --name " + shlex.quote(str(evidence.get("name") or "app") + "-fixed") + " -e " + name +
                "='<value>' " + shlex.quote(image))
-    fix = ("Set " + name + " and start the container again with -e " + name + "=value: put your value in the "
-           "command below and add the -p and -v options you used before. With Compose, add " + name + " under 'environment:' and run "
-           "docker compose up -d. The report also has a one-click fix.")
+    fix = ("Set " + name + " and start the container again with -e " + name + "=value. The command below starts "
+           "a second container: add your other options (-p, -v, --network, -e) to it, and remove the old one once "
+           "it works. With Compose, add " + name + " under 'environment:' and run docker compose up -d. The report "
+           "also has a one-click fix.")
 
     return [make_finding(cause, fix, command)]
 
@@ -251,12 +251,21 @@ MISSING_FILE_PATTERNS = [
 ]
 
 
+# Words that mean a dotted name is a host or a module, not a file.
+NOT_A_FILE_LINE = re.compile(r"getaddrinfo|\bENOTFOUND\b|\b(?:resolve|lookup|host|hostname|module|package)\b|://", re.IGNORECASE)
+FILE_EXTENSIONS = ("txt json yml yaml toml ini cfg conf env sh py js ts mjs cjs rb php pl jar war class pem crt key "
+                   "csv sql xml html css md lock properties db dat").split()
+
+
 def find_missing_file(text):
     """The file the log says is not there, or ""."""
-    for pattern in MISSING_FILE_PATTERNS:
-        match = pattern.search(text or "")
-        if match:
-            return match.group(1)
+    for line in (text or "").splitlines():
+        if NOT_A_FILE_LINE.search(line):
+            continue
+        for pattern in MISSING_FILE_PATTERNS:
+            match = pattern.search(line)
+            if match and ("/" in match.group(1) or match.group(1).rsplit(".", 1)[-1].lower() in FILE_EXTENSIONS):
+                return match.group(1)
     return ""
 
 

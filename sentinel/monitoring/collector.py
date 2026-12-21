@@ -35,7 +35,13 @@ def get_build_steps(client, image_id):
     except docker.errors.APIError:
         return {}
 
-    return changes.build_steps(history, layers)
+    steps = changes.build_steps(history, layers)
+    try:
+        env = (client.api.inspect_image(image_id).get("Config") or {}).get("Env") or []
+    except docker.errors.APIError:
+        env = []
+    steps["_image_env"] = changes.hash_env(env)
+    return steps
 
 
 class ChunkReader:

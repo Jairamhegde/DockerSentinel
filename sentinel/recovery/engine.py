@@ -106,7 +106,7 @@ def image_was_rebuilt(differences):
 
 
 def is_setting_change(difference):
-    return difference["key"].startswith(SETTING_PREFIXES)
+    return difference["key"].startswith(SETTING_PREFIXES) and not difference.get("from_image")
 
 
 def normalize_image(name):
@@ -181,7 +181,7 @@ def variable_problem(problem):
 
 def different_app(match, evidence):
     """The report line when the failing version is too unlike the last good one to roll back."""
-    text = ("The new image looks like a different app: it matches the last good one by " + str(match) + "% (a "
+    text = ("The new image looks like a different app: its Dockerfile matches the last good one by " + str(match) + "% (a "
             "rollback needs more than " + str(ROLLBACK_MATCH) + "%). Nothing was rolled back; fix the error in "
             "the new image and rebuild.")
     problem = rules.find_env_problem(rules.get_text(evidence))
@@ -235,10 +235,10 @@ def decide(trigger, evidence, differences, container, good_image_id, tried, depe
     if problem is not None:
         report = variable_problem(problem)
         if can_roll_back and unused and match is not None and match > ROLLBACK_MATCH_ENV:
-            return plan("rollback", report + " This version is " + str(match) + "% like the last good one, so it "
+            return plan("rollback", report + " Its Dockerfile is " + str(match) + "% like the last good one, so it "
                         "is rolled back.", image=good_image_id)
-        if can_roll_back and match is not None:
-            report += (" Nothing was rolled back: this version is " + str(match) + "% like the last good one and "
+        if can_roll_back and match is not None and match <= ROLLBACK_MATCH_ENV:
+            report += (" Nothing was rolled back: its Dockerfile is " + str(match) + "% like the last good one and "
                        "needs more than " + str(ROLLBACK_MATCH_ENV) + "%.")
         return plan("give_up", report)
 
@@ -513,7 +513,8 @@ class RecoveryManager:
         dependency = self.dependency_cause(container["attrs"])
         match = tracker.version_match(evidence)
         report_only = (dependency or rules.find_env_problem(rules.get_text(evidence)) is not None
-                       or match is not None and match <= ROLLBACK_MATCH)
+                       or match is not None and match <= ROLLBACK_MATCH and good_image_id != container["info"]["image_id"]
+                       and image_was_rebuilt(differences))
         decision = None if report_only else self.try_repair(container["attrs"], evidence, incident.tried)
         if decision is None:
             decision = decide(trigger, evidence, differences, container["info"], good_image_id, incident.tried,
