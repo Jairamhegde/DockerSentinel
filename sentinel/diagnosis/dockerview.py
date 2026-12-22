@@ -24,6 +24,23 @@ def mask(line):
     return redact(line)
 
 
+def mask_file(text):
+    """mask() for a whole Dockerfile: the continuation lines of ENV and ARG are hidden completely."""
+    lines, hidden, continued = [], False, False
+    for line in text.splitlines():
+        stripped = line.strip()
+        if hidden and continued and not stripped.startswith("#"):
+            lines.append("    ***" + (" \\" if stripped.endswith("\\") else ""))
+        else:
+            if not continued:
+                hidden = (stripped.split() or [""])[0].upper() in ("ENV", "ARG")
+            ends = " \\" if hidden and stripped.endswith("\\") else ""
+            lines.append(mask(line.rstrip().rstrip("\\").rstrip()) + ends if ends else mask(line))
+        if not stripped.startswith("#"):
+            continued = stripped.endswith("\\")
+    return "\n".join(lines)
+
+
 def readable(created_by):
     """One history entry as a Dockerfile line."""
     line = changes.clean_step(created_by)

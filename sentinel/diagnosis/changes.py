@@ -71,6 +71,24 @@ def hash_value(value):
     return "hash:" + digest[:12]
 
 
+def hash_env(env_list):
+    """{name: fingerprint} of a "NAME=value" list."""
+    pairs = (item.partition("=") for item in env_list)
+    return {name: hash_value(value) for name, _, value in pairs if name not in IGNORED_ENV}
+
+
+def mark_image_env(differences, good, bad):
+    """Mark env changes where both runs only had what their image gave them."""
+    for difference in differences:
+        key = difference["key"]
+        if not key.startswith("env."):
+            continue
+        name = key[len("env."):]
+        if all(data.get(key) == (data.get("_image_env") or {}).get(name) for data in (good, bad)):
+            difference["from_image"] = True
+    return differences
+
+
 def join_list(items):
     if items is None:
         return ""
@@ -110,7 +128,7 @@ def base_end(words):
     """
     end = -1
     for index, word in enumerate(words):
-        if word == "CMD" and set(words[index + 1:]) & {"CMD", "RUN", "COPY", "ADD", "WORKDIR"}:
+        if word == "CMD" and set(words[index + 1:]) & {"CMD", "RUN", "COPY", "ADD", "WORKDIR", "ENTRYPOINT"}:
             end = index
     return end
 

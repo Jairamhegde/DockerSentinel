@@ -400,7 +400,7 @@ class ApiServer:
         if folder:
             try:
                 text = sourcefix.read_file(sourcefix.check_folder(folder), sourcefix.DOCKERFILE)
-                view["file"] = "\n".join(dockerview.mask(line) for line in text.splitlines())
+                view["file"] = dockerview.mask_file(text)
             except (sourcefix.SourceError, OSError) as error:
                 view["file_problem"] = str(error)
 
@@ -479,18 +479,18 @@ class ApiServer:
                 raise ApiError(409, "Another fix is still running.")
             job = {"state": "running", "message": "Starting"}
             self.fixes["add-" + ticket_id] = job
-        args = (ticket["container_name"], folder, change, expected, value, job)
+        args = (ticket["container_name"], folder, change, expected, value, name if kind == "env" else "", job)
         threading.Thread(target=self.run_source_add, args=args, daemon=True).start()
         return 202, {"job": job}
 
-    def run_source_add(self, container, folder, change, expected, secret, job):
+    def run_source_add(self, container, folder, change, expected, secret, variable, job):
         """Thread body of post_source_add. The typed value is never stored or logged."""
         def progress(text):
             job["message"] = text
 
         try:
             job["message"] = sourceadd.apply(self.docker_factory(), container, folder, change, expected,
-                                             progress, secret)
+                                             progress, secret, variable)
             job["state"] = "done"
         except sourcefix.SourceError as error:
             job.update(state="failed", message=str(error))

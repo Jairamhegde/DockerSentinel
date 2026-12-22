@@ -50,6 +50,14 @@ def candidate_settings(attrs, image_config):
     return settings
 
 
+def without_env(attrs, name):
+    """`attrs` without the environment variable `name`."""
+    if not name:
+        return attrs
+    env = [item for item in attrs["Config"].get("Env") or [] if item.partition("=")[0] != name]
+    return dict(attrs, Config=dict(attrs["Config"], Env=env))
+
+
 def judge(state, elapsed, wait, one_shot=False):
     """
     Decide from the container's State what the test says: ("pass" | "fail" | "wait", reason). Pure logic. Passes when it
@@ -208,7 +216,7 @@ def remove_quietly(container):
         pass
 
 
-def replace_container(client, name, image):
+def replace_container(client, name, image, drop_env=""):
     """
     Replace the container `name` with one made from `image`, keeping its settings. The old container is kept
     as "<name>-previous-<time>" and put back if the replacement fails. Returns (ok, message). Never raises.
@@ -230,7 +238,7 @@ def replace_container(client, name, image):
         return False, (name + " is managed by Docker Compose. Change the image in your compose file and run "
                        "'docker compose up -d' instead. Nothing was changed.")
 
-    variables = automation.rollback_vars(attrs, old_config, image)
+    variables = automation.rollback_vars(without_env(attrs, drop_env), old_config, image)
 
     kept, message = archive.archive_container(client, name, marker="previous")
     if kept is None:
