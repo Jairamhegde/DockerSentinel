@@ -1,6 +1,34 @@
 # DockerSentinelV2: Current Project Context
 
-This document describes the implementation present in this repository. It excludes the proposed multi-host enhancement. Details below are based on source and checked-in documentation; no tests or Docker commands were run while preparing it.
+## Session handoff — remote monitoring
+
+Milestones 1 and 2 are implemented. The CLI registers SSH machines with
+`sentinel host add/list/test/remove`. Diagnoses, actions, events and snapshots
+use a stable host ID. Existing data belongs to `local`. Use
+`sentinel history --host NAME` to select a machine.
+
+Milestone 3 is in progress. `sentinel watch --host ubuntu-laptop` monitors one
+Docker event stream over SSH with recovery disabled. The laptop demo uses
+127.0.0.1 and the same Docker Engine as local. Load the demo key with
+`ssh-add ~/.ssh/sentinel_demo` if needed. Stop other watchers for this demo.
+In a second terminal run:
+
+```bash
+docker run --rm --name office-demo alpine:3.21 sh -c 'sleep 5; echo "Demo failure"; exit 1'
+sentinel history --host ubuntu-laptop
+sentinel history --host local
+```
+
+The user verified ticket #1 for office-demo under ubuntu-laptop and empty
+local history. The old key produced an agent warning but login succeeded.
+The 11 host tests passed. The sandbox suite reported 584 passes and 78 failures
+in API, webhook and storage tests with socket and filesystem restrictions.
+
+Next: supervise multiple hosts concurrently, verify monitoring continues
+during one host's outage, and check offline/reconnected alerts with a separate
+Docker Engine. Fix the removed-container diagnosis: when logs are unavailable
+after --rm, explain that and omit the unusable docker logs suggestion.
+Remote recovery and dashboard integration are later milestones.
 
 ## Project purpose and architecture
 
@@ -65,9 +93,9 @@ The repository documents commands and CI configuration, but this context documen
 - README describes the project as alpha and reports testing on Linux (Fedora); package classifiers identify Linux. Windows data-path handling exists, but that is not proof of full Windows support.
 - Desktop pop-ups use Linux `notify-send`; Ansible setup and Docker group guidance are Linux-oriented.
 - The GUI/API is loopback-only and uses a per-start access token; it is not a multi-user or remote-access service and does not implement the proposed account roles/HTTPS architecture.
-- Monitoring is for the Docker endpoint available to the local process; there is no implemented multi-host registry or remote-host supervisor.
+- Each CLI watcher monitors one endpoint. The GUI monitors the local endpoint.
 - Recovery requires optional Ansible and its Docker collection. Recovery changes containers when enabled; monitor-only mode is available.
-- Logs and diagnostic evidence are persisted, so file permissions and redaction remain important. The DB schema has no host dimension.
+- Logs and diagnostic evidence are persisted, so file permissions and redaction remain important.
 - A pre-deploy image test establishes that a container starts under test conditions, not that application behavior is correct (as documented in `docs/DETAILS.md`).
 
 ## Repository map

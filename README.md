@@ -80,7 +80,8 @@ sentinel demo                  # 10-second demo with a fake app, no setup needed
 sentinel watch                 # watch, diagnose, recover, notify (main mode)
 sentinel watch --no-recover    # diagnose and notify only; never touches containers
 sentinel check                 # check all containers once
-sentinel history -n 10         # last 10 saved tickets
+sentinel history -n 10         # last 10 local tickets
+sentinel history --host office-server  # saved tickets for a registered machine
 sentinel gui                   # graphical interface in your browser (no terminal commands needed afterwards)
 ```
 
