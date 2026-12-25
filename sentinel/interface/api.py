@@ -107,6 +107,7 @@ def short_ticket(row):
     findings = row["findings"]
     return {
         "id": row["id"],
+        "host_id": row.get("host_id", "local"),
         "detected_at": row["detected_at"],
         "container_name": row["container_name"],
         "image": row["image"],
