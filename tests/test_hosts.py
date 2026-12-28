@@ -160,3 +160,14 @@ def test_removed_container_logs_unavailable():
     finding, = check_general_exit(dict(name="demo", status="removed", exit_code=1, logs=""))
     assert "removed" in finding["cause"]
     assert not finding["command"]
+
+
+@pytest.mark.parametrize("logs", ["", "Demo failure"])
+def test_auto_removed_container_still_visible_at_inspection(logs):
+    from sentinel.diagnosis.rules import check_general_exit
+
+    finding, = check_general_exit(dict(name="demo", status="exited", auto_remove=True,
+                                       exit_code=1, logs=logs))
+    assert not finding["command"]
+    assert "without --rm" in finding["fix"]
+    assert (logs or "could not capture") in finding["cause"]

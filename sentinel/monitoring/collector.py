@@ -114,10 +114,12 @@ def get_evidence(client, container_id):
 
     state = container.attrs["State"]
 
+    logs_available = True
     try:
         raw_logs = container.logs(tail=LOG_LINES)
         logs = raw_logs.decode("utf-8", errors="replace")
     except docker.errors.APIError:
+        logs_available = False
         logs = ""
 
     health = ""
@@ -138,6 +140,8 @@ def get_evidence(client, container_id):
         "restart_count": container.attrs["RestartCount"],
         "finished_at": state["FinishedAt"],
         "logs": logs,
+        "logs_available": logs_available,
+        "auto_remove": container.attrs.get("HostConfig", {}).get("AutoRemove", False),
         "app_key": changes.app_key(container.attrs),
         "snapshot": changes.flatten(container.attrs, get_build_steps(client, container.attrs["Image"])),
     }
