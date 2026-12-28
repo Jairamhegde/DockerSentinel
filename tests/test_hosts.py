@@ -116,3 +116,47 @@ def test_remote_crash_goes_only_to_registered_machine(host, monkeypatch):
     assert not hosts.store.load_history(10)
     assert hosts.store.load_history(10, host_id=machine["id"])[0]["container_name"] == "web"
     assert not hosts.store.load_events()
+
+
+def test_parallel_watch_isolates_outage(host, monkeypatch):
+    from contextlib import contextmanager
+    from threading import Event
+    from sentinel import remote
+
+    for name in ("office", "lab"):
+        host("add", name, name, "--user", "dev")
+    offline = Event()
+    observed = []
+    save = hosts.store.save_event
+
+    def log(*args, **kwargs):
+        save(*args, **kwargs)
+        offline.set()
+
+    @contextmanager
+    def connect(machine, stop):
+        if machine["name"] == "lab":
+            raise OSError("offline")
+        yield "unix:///fake"
+
+    def monitor(client, machine, show, stop):
+        if offline.wait(2):
+            observed.append(machine["name"])
+        stop.set()
+
+    monkeypatch.setattr(remote.store, "save_event", log)
+    monkeypatch.setattr(remote, "tunnel", connect)
+    monkeypatch.setattr(remote.docker, "DockerClient", Mock())
+    monkeypatch.setattr(remote, "monitor", monitor)
+    remote.watch_many(["office", "lab", "office"], Mock())
+    assert observed == ["office"]
+    assert len(hosts.store.load_events(host_id=hosts.resolve("lab"))) == 1
+    assert not hosts.store.load_events(host_id=hosts.resolve("office"))
+
+
+def test_removed_container_logs_unavailable():
+    from sentinel.diagnosis.rules import check_general_exit
+
+    finding, = check_general_exit(dict(name="demo", status="removed", exit_code=1, logs=""))
+    assert "removed" in finding["cause"]
+    assert not finding["command"]

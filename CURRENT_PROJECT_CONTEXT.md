@@ -24,11 +24,12 @@ local history. The old key produced an agent warning but login succeeded.
 The 11 host tests passed. The sandbox suite reported 584 passes and 78 failures
 in API, webhook and storage tests with socket and filesystem restrictions.
 
-Next: supervise multiple hosts concurrently, verify monitoring continues
-during one host's outage, and check offline/reconnected alerts with a separate
-Docker Engine. Fix the removed-container diagnosis: when logs are unavailable
-after --rm, explain that and omit the unusable docker logs suggestion.
-Remote recovery and dashboard integration are later milestones.
+Repeat --host to run independent SSH event watchers. A simulated outage
+test covers one unreachable machine alongside a healthy watcher. Removed
+containers now report unavailable logs for generic exit codes 1 and 2.
+Next: validate simultaneous monitoring and reconnection on independent Docker
+Engines, then extend remote monitoring to periodic checks. Remote recovery and
+dashboard integration are later milestones.
 
 ## Project purpose and architecture
 

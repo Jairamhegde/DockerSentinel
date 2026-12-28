@@ -1,4 +1,4 @@
-"""Monitor one Docker event stream through a private OpenSSH socket forward."""
+"""Monitor independent Docker event streams over private SSH socket forwards."""
 
 import subprocess
 import tempfile
@@ -6,7 +6,7 @@ import time
 from contextlib import closing, contextmanager
 from datetime import datetime
 from pathlib import Path
-from threading import Event
+from threading import Event, Lock, Thread
 
 import docker
 
@@ -16,7 +16,7 @@ from sentinel.storage import store
 
 
 @contextmanager
-def tunnel(host):
+def tunnel(host, stop):
     with tempfile.TemporaryDirectory(prefix="sentinel-", dir="/tmp") as directory:
         socket = Path(directory) / "docker.sock"
         command = [
@@ -32,7 +32,8 @@ def tunnel(host):
                 while not socket.is_socket():
                     if process.poll() is not None or time.monotonic() >= deadline:
                         raise OSError("SSH socket forwarding failed. Run sentinel host test " + host["name"])
-                    time.sleep(0.1)
+                    if stop.wait(0.1):
+                        raise OSError("Stopping SSH connection")
                 yield "unix://" + str(socket)
             finally:
                 process.terminate()
@@ -68,17 +69,58 @@ def monitor(client, host, show, stop):
         raise OSError("Docker event stream ended.")
 
 
-def watch(name, show):
+def watch_many(names, show):
+    machines = {}
     with closing(store.connect()) as db:
-        host = db.execute("SELECT * FROM hosts WHERE name = ?", (name,)).fetchone()
-    if host is None:
-        raise SystemExit("Unknown machine. Run sentinel host list.")
+        for name in names:
+            if name.lower() == "local":
+                raise SystemExit("Use registered SSH machines together. Run local monitoring separately.")
+            host = db.execute("SELECT * FROM hosts WHERE name = ?", (name,)).fetchone()
+            if host is None:
+                raise SystemExit(f"Unknown machine: {name}. Run sentinel host list.")
+            machines[host["id"]] = host
+
     stop = Event()
+    output = Lock()
+
+    def display(*args):
+        with output:
+            show(*args)
+
+    failures = []
+
+    def supervise(host):
+        try:
+            watch(host, display, stop)
+        except Exception as error:
+            message = f"Watcher for {host['name']} stopped ({type(error).__name__})."
+            print(message, flush=True)
+            failures.append(message)
+
+    workers = []
+    try:
+        for host in machines.values():
+            worker = Thread(target=supervise, args=(host,), name=host["name"], daemon=True)
+            worker.start()
+            workers.append(worker)
+        while any(worker.is_alive() for worker in workers):
+            stop.wait(0.5)
+        if failures:
+            raise SystemExit(1)
+    finally:
+        stop.set()
+        deadline = time.monotonic() + 5
+        for worker in workers:
+            worker.join(max(0, deadline - time.monotonic()))
+
+
+def watch(host, show, stop):
+    name = host["name"]
     delay = 30
     offline = False
     while not stop.is_set():
         try:
-            with tunnel(host) as endpoint, closing(docker.DockerClient(base_url=endpoint, timeout=15)) as client:
+            with tunnel(host, stop) as endpoint, closing(docker.DockerClient(base_url=endpoint, timeout=15)) as client:
                 client.ping()
                 if offline:
                     message = f"{name} is back online."
@@ -88,6 +130,8 @@ def watch(name, show):
                 delay = 30
                 monitor(client, host, show, stop)
         except (OSError, docker.errors.DockerException) as error:
+            if stop.is_set():
+                return
             if not offline:
                 message = f"{name} unreachable ({type(error).__name__}). Retrying in {delay}s."
                 store.save_event("warning", "ssh", message, host_id=host["id"])

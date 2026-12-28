@@ -690,7 +690,7 @@ def main():
     hosts.register(commands)
     commands.add_parser("check", help="check all containers right now")
     watch_parser = commands.add_parser("watch", help="keep watching, recover containers and notify the owner")
-    watch_parser.add_argument("--host", help="watch one registered SSH machine in monitor-only mode")
+    watch_parser.add_argument("--host", action="append", help="repeat for multiple SSH machines (monitor only)")
     watch_parser.add_argument("--no-recover", action="store_true",
                               help="only diagnose and notify, never change containers")
 
@@ -767,9 +767,9 @@ def main():
         elif arguments.command == "notify-test":
             run_notify_test()
         elif arguments.command == "watch":
-            if arguments.host and arguments.host.lower() != "local":
-                from sentinel.remote import watch
-                watch(arguments.host, show_ticket)
+            if arguments.host and arguments.host != ["local"]:
+                from sentinel.remote import watch_many
+                watch_many(arguments.host, show_ticket)
             else:
                 run_watch(not arguments.no_recover)
         elif arguments.command == "db":

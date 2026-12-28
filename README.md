@@ -78,6 +78,7 @@ pip install -e .
 ```bash
 sentinel demo                  # 10-second demo with a fake app, no setup needed
 sentinel watch                 # watch, diagnose, recover, notify (main mode)
+sentinel watch --host office --host lab  # independent SSH event streams, monitor only
 sentinel watch --no-recover    # diagnose and notify only; never touches containers
 sentinel check                 # check all containers once
 sentinel history -n 10         # last 10 local tickets
