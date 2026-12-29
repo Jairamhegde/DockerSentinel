@@ -2,7 +2,12 @@
 
 ## 1. What DockerSentinel does today
 
-Right now, DockerSentinel works on one computer only: the one it is installed on.
+As of 28 December 2026, the terminal can watch several registered machines
+over SSH. It labels each problem with its machine and keeps separate histories.
+The laptop demo caught a crash while another connection was offline.
+See the [demo instructions](README.md#ssh-monitoring).
+
+The local watcher has the following capabilities. The GUI now supports manual restart and opt-in automatic restart over SSH. See [the demo](docs/GUI.md#remote-recovery).
 
 It does four jobs:
 
@@ -12,8 +17,14 @@ It does four jobs:
    version that worked.
 4. **Tells you** with a pop-up on your screen, and with a message to a web address if you set one up.
 
-The problem is that it can only see and fix containers on its own computer. If your app runs on a server, a
-second laptop or a cloud machine, Sentinel cannot help.
+The remaining sections describe the target features and build order.
+
+### What we will build next
+
+Open the dashboard on laptop A, choose laptop B, and see its connection status,
+containers and problem history. If laptop B disconnects, the dashboard should
+mark it offline and let you switch back to laptop A. Recovery on laptop B
+comes after we verify that the dashboard always targets the selected machine.
 
 ## 2. What we want
 

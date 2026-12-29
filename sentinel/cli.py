@@ -211,6 +211,7 @@ def run_gui(arguments):
 
     watcher = Watcher(printer=safe_print)
     server = api.ApiServer(watcher, port=arguments.port)
+    server.allow_remote_recovery = not arguments.no_recover
     try:
         server.start()
     except OSError as error:

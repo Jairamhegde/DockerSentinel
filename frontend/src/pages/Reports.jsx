@@ -1,5 +1,6 @@
 // Recovery reports: every diagnosed problem (a list), and one report in full (your "recovery report" screen).
 
+import { machineUrl } from '../machines.js'
 import { get } from '../api.js'
 import DockerfileView from '../DockerfileView.jsx'
 import HealthFix from '../HealthFix.jsx'
@@ -17,9 +18,9 @@ function stepsFor(ticket, actions) {
 }
 
 /** The list of reports and the history of every recovery action. */
-function ReportList() {
-  const tickets = usePolling(() => get('/api/tickets?limit=200'), LIVE_MS)
-  const actions = usePolling(() => get('/api/actions?limit=200'), LIVE_MS)
+function ReportList({ machine }) {
+  const tickets = usePolling(() => get(machineUrl('/api/tickets?limit=200', machine)), LIVE_MS)
+  const actions = usePolling(() => get(machineUrl('/api/actions?limit=200', machine)), LIVE_MS)
   const rows = tickets.data ? tickets.data.tickets : []
   const steps = actions.data ? actions.data.actions : []
 
@@ -88,10 +89,10 @@ function ReportList() {
 }
 
 /** One report in full. */
-function Report({ id }) {
-  const detail = usePolling(() => get('/api/tickets/' + id), 0, [id])
-  const actions = usePolling(() => get('/api/actions?limit=200'), LIVE_MS)
-  const containers = usePolling(() => get('/api/containers'), LIVE_MS)
+function Report({ id, machine }) {
+  const detail = usePolling(() => get(machineUrl('/api/tickets/' + id, machine)), 0, [id])
+  const actions = usePolling(() => get(machineUrl('/api/actions?limit=200', machine)), LIVE_MS)
+  const containers = usePolling(() => machine === 'local' ? get('/api/containers') : { containers: [] }, machine === 'local' ? LIVE_MS : 0)
 
   if (detail.error && !detail.data) {
     return (
@@ -162,10 +163,12 @@ function Report({ id }) {
           </section>
         ) : null}
 
+        {machine === 'local' ? <>
         <section>
           <h2 className="step">Dockerfile: before and now</h2>
           <DockerfileView id={ticket.id} />
         </section>
+        </> : null}
 
         <section>
           <h2 className="step">{change ? '3' : '2'}. Suggested fix</h2>
@@ -176,9 +179,11 @@ function Report({ id }) {
               {item.command ? <div style={{ marginTop: 10 }}><CopyLine text={item.command} /></div> : null}
             </div>
           ))}
+        {machine === 'local' ? <>
           <QuickFix ticket={ticket} />
           <SourceAdd id={ticket.id} />
           {ticket.trigger === 'unhealthy' ? <HealthFix id={ticket.id} /> : null}
+        </> : null}
         </section>
 
         <section>
@@ -218,6 +223,6 @@ function Report({ id }) {
 }
 
 /** The recovery reports page: the list, or one report when an id is in the address. */
-export default function Reports({ param }) {
-  return /^\d+$/.test(param) ? <Report id={param} key={param} /> : <ReportList />
+export default function Reports({ param, machine }) {
+  return /^\d+$/.test(param) ? <Report machine={machine} id={param} key={param} /> : <ReportList machine={machine} />
 }

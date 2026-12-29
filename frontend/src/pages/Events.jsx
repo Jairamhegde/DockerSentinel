@@ -1,6 +1,7 @@
 // Event log: everything Sentinel reports while it runs, newest first.
 
 import { useState } from 'react'
+import { machineUrl } from '../machines.js'
 import { get } from '../api.js'
 import { Card, Empty, Loading, LoadError } from '../components.jsx'
 import { formatTime, plainText, sentence } from '../format.js'
@@ -9,8 +10,8 @@ import { LIVE_MS, usePolling } from '../hooks.js'
 const LEVELS = ['all', 'info', 'warning', 'error', 'ticket', 'alert']
 
 /** The event log page. */
-export default function Events() {
-  const events = usePolling(() => get('/api/events?limit=300'), LIVE_MS)
+export default function Events({ machine }) {
+  const events = usePolling(() => get(machineUrl('/api/events?limit=300', machine)), LIVE_MS)
   const [level, setLevel] = useState('all')
 
   const shown = events.data ? events.data.events.filter((event) => level === 'all' || event.level === level) : []

@@ -196,3 +196,21 @@ tr.pick:hover td { background: var(--white); }
 .verdict { display: flex; align-items: center; gap: 8px; margin: 8px 0; font-weight: 700; font-size: 22px; }
 .channel { display: grid; grid-template-columns: 220px minmax(0, 1fr) auto; gap: 12px 20px; align-items: start; padding: 18px 0; border-top: 1px solid var(--line-soft); }
 @media (max-width: 900px) { .channel { grid-template-columns: 1fr; } .kv { grid-template-columns: 1fr; } .kv > div { border-right: 0 !important; } .paper { padding: 22px 18px; } }
+
+.machine-picker {
+  max-width: var(--page-width);
+  margin: 0 auto;
+  padding: 22px clamp(16px, 4vw, 32px) 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-weight: 600;
+}
+.machine-picker select {
+  max-width: 60%;
+  padding: 8px 12px;
+  border: 1px solid currentColor;
+  border-radius: 8px;
+  background: Canvas;
+  color: CanvasText;
+}

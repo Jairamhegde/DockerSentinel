@@ -4,6 +4,8 @@ Safe next to a browser because it listens on 127.0.0.1 only, every /api request 
 the Host (and Origin) header must be local, and request bodies are small JSON. Routes: docs/GUI.md.
 """
 
+from contextlib import closing
+
 import hmac
 import json
 import os
@@ -17,6 +19,8 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import docker
+
+from requests.exceptions import RequestException
 
 from sentinel import config
 from sentinel.monitoring import tracker
@@ -137,6 +141,9 @@ class ApiServer:
         self.token = token or secrets.token_urlsafe(24)
         self.static_dir = static_dir or STATIC_DIR
         self.docker_factory = docker_factory or (lambda: docker.from_env(timeout=120))
+        self.allow_remote_recovery = True
+        self.sessions = {}
+        self.session_lock = threading.Lock()
         self.checks = {}                # id -> pre-deploy check (see start_check)
         self.checks_lock = threading.Lock()
         self.fixes = {}                 # correction id -> {"state", "message"} of "apply and rebuild"
@@ -178,6 +185,10 @@ class ApiServer:
             self.httpd.shutdown()
             self.httpd.server_close()
             self.httpd = None
+        with self.session_lock:
+            for session in self.sessions.values():
+                session.stop.set()
+            self.sessions.clear()
 
     @property
     def url(self):
@@ -214,6 +225,8 @@ class ApiServer:
             ("GET", r"/api/status", self.get_status),
             ("POST", r"/api/watcher/start", self.start_watcher),
             ("POST", r"/api/watcher/stop", self.stop_watcher),
+            ("GET", r"/api/hosts", self.get_hosts),
+            ("POST", r"/api/remote/(restart|monitor|automatic|stop)", self.remote_action),
             ("GET", r"/api/containers", self.get_containers),
             ("GET", r"/api/tickets", self.get_tickets),
             ("GET", r"/api/tickets/(\d+)", self.get_ticket),
@@ -262,6 +275,9 @@ class ApiServer:
             path_known = True
             if route_method != method:
                 continue
+            if "host" in query and (method != "GET" or not re.fullmatch(
+                    r"/api/(containers|tickets(?:/[0-9]+)?|actions|events)", path)):
+                raise ApiError(400, "Machine selection is available only for monitoring.")
             return function(query, body, *match.groups())
 
         if path_known:
@@ -310,12 +326,111 @@ class ApiServer:
         self.watcher.stop()
         return 200, {"ok": True, "message": "Monitoring stopped.", "watcher": self.watcher.status()}
 
+    def get_hosts(self, query, body):
+        with closing(store.connect()) as db:
+            machines = [dict(row) for row in db.execute("SELECT id, name FROM hosts ORDER BY name")]
+        return 200, {"hosts": [{"id": "local", "name": "This computer"}] + machines}
+
+    def selected_host(self, query):
+        ids = query.get("host", ["local"])
+        if ids == ["local"]:
+            return None
+        if len(ids) != 1:
+            raise ApiError(400, "Choose one machine.")
+        with closing(store.connect()) as db:
+            machine = db.execute("SELECT * FROM hosts WHERE id = ?", (ids[0],)).fetchone()
+        if machine is None:
+            raise ApiError(404, "Machine is no longer registered.")
+        return machine
+
+    def selected_id(self, query):
+        machine = self.selected_host(query)
+        return machine["id"] if machine else "local"
+
+    def remote_mode(self, machine):
+        with self.session_lock:
+            session = self.sessions.get(machine["id"])
+            if session is None or not session.worker.is_alive():
+                return {"mode": "off", "connection": "stopped", "can_recover": self.allow_remote_recovery}
+            return {"can_recover": self.allow_remote_recovery and session.automatic,
+                    "mode": "automatic" if session.automatic else "monitor",
+                    "connection": "stopping" if session.stop.is_set() else session.status}
+
+    def remote_action(self, query, body, operation):
+        from sentinel.remote import Session, tunnel
+        from sentinel.recovery.remote import restart
+
+        data = need_object(body)
+        host_id = data.get("machine")
+        if not isinstance(host_id, str) or host_id == "local":
+            raise ApiError(400, "Select a registered SSH machine.")
+        machine = self.selected_host({"host": [host_id]})
+        if data.get("name") != machine["name"]:
+            raise ApiError(409, "Machine changed. Refresh the page.")
+        if operation == "stop":
+            with self.session_lock:
+                session = self.sessions.get(host_id)
+                if session:
+                    session.stop.set()
+            return 200, {"message": "Stopping remote watcher."}
+
+        engine = data.get("engine")
+        if not isinstance(engine, str) or not engine:
+            raise ApiError(400, "Refresh the machine before continuing.")
+        if operation in ("restart", "automatic") and not self.allow_remote_recovery:
+            raise ApiError(403, "Remote recovery is disabled by --no-recover.")
+        if operation == "restart":
+            if not self.remote_mode(machine)["can_recover"]:
+                raise ApiError(409, "This machine is in monitor-only mode.")
+            container_id = data.get("id")
+            name = data.get("container")
+            if not isinstance(container_id, str) or not isinstance(name, str) or not name:
+                raise ApiError(400, "Select a stopped container.")
+            try:
+                with tunnel(machine, threading.Event()) as endpoint:
+                    with closing(docker.DockerClient(base_url=endpoint, timeout=6)) as client:
+                        ok, detail = restart(client, machine, engine, container_id, name)
+            except (OSError, docker.errors.DockerException, RequestException):
+                detail = "SSH or Docker unavailable. Check the machine before retrying."
+                store.save_action(name, "restart", "failed", detail=detail, host_id=host_id)
+                raise ApiError(503, detail)
+            if not ok:
+                raise ApiError(409, detail)
+            return 200, {"message": f"{machine['name']} / {name}: {detail}"}
+
+        with self.session_lock:
+            current = self.sessions.get(host_id)
+            if current and current.worker.is_alive():
+                raise ApiError(409, "Stop the current remote watcher before changing mode.")
+            session = Session(machine, engine, operation == "automatic")
+            self.sessions[host_id] = session
+            session.worker.start()
+        return 200, {"message": "Connecting to " + machine["name"] + "."}
+
     def get_containers(self, query, body):
         """
         GET /api/containers: every container with its state. When Docker
         cannot be reached this still answers 200 with docker_ok = false and
         the reason, so the page can explain it instead of showing an error.
         """
+        machine = self.selected_host(query)
+        if machine:
+            from sentinel.remote import tunnel
+            from sentinel.watcher import container_rows
+
+            try:
+                with tunnel(machine, threading.Event()) as endpoint:
+                    with closing(docker.DockerClient(base_url=endpoint, timeout=6)) as client:
+                        engine = client.info().get("ID")
+                        raw = client.api.containers(all=True)
+            except (OSError, docker.errors.DockerException, RequestException):
+                return 200, {**self.remote_mode(machine), "docker_ok": False, "error": "Offline. Check SSH and Docker access.", "containers": []}
+            from sentinel.recovery.remote import eligible
+            rows = container_rows(raw, machine["id"])
+            for row in rows:
+                row["restartable"] = bool(engine and eligible(row["name"], row["state"]))
+            return 200, {**self.remote_mode(machine), "engine": engine, "docker_ok": True,
+                         "error": "", "containers": rows}
         docker_ok, error, rows = self.watcher.list_containers()
         return 200, {"docker_ok": docker_ok, "error": error, "containers": rows}
 
@@ -324,12 +439,12 @@ class ApiServer:
     def get_tickets(self, query, body):
         """GET /api/tickets?limit=50: the most recent problems, newest first."""
         limit = int_param(query, "limit", 50, 1, 500)
-        return 200, {"tickets": [short_ticket(row) for row in store.load_history(limit)]}
+        return 200, {"tickets": [short_ticket(row) for row in store.load_history(limit, host_id=self.selected_id(query))]}
 
     def get_ticket(self, query, body, ticket_id):
         """GET /api/tickets/<id>: one problem with its findings and last log lines."""
         ticket = store.get_ticket(int(ticket_id))
-        if ticket is None:
+        if ticket is None or ticket["host_id"] != self.selected_id(query):
             raise ApiError(404, "There is no ticket #" + ticket_id + ".")
         return 200, {"ticket": ticket}
 
@@ -501,7 +616,7 @@ class ApiServer:
 
     def get_actions(self, query, body):
         """GET /api/actions?limit=100: what Sentinel did to recover containers."""
-        return 200, {"actions": store.load_actions(int_param(query, "limit", 100, 1, 500))}
+        return 200, {"actions": store.load_actions(int_param(query, "limit", 100, 1, 500), host_id=self.selected_id(query))}
 
     def get_events(self, query, body):
         """
@@ -510,7 +625,7 @@ class ApiServer:
         """
         limit = int_param(query, "limit", 200, 1, 1000)
         after = int_param(query, "after", 0, 0, 2 ** 62)
-        return 200, {"events": store.load_events(limit, after)}
+        return 200, {"events": store.load_events(limit, after, host_id=self.selected_id(query))}
 
     # -- source fixes --------------------------------------------------------
 

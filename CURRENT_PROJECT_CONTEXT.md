@@ -7,33 +7,70 @@ Milestones 1 and 2 are implemented. The CLI registers SSH machines with
 use a stable host ID. Existing data belongs to `local`. Use
 `sentinel history --host NAME` to select a machine.
 
-Milestone 3 is in progress. `sentinel watch --host ubuntu-laptop` monitors one
-Docker event stream over SSH with recovery disabled. The laptop demo uses
-127.0.0.1 and the same Docker Engine as local. Load the demo key with
-`ssh-add ~/.ssh/sentinel_demo` if needed. Stop other watchers for this demo.
-In a second terminal run:
+### Milestone 3 — 28 December 2026
 
-```bash
-docker run --rm --name office-demo alpine:3.21 sh -c 'sleep 5; echo "Demo failure"; exit 1'
-sentinel history --host ubuntu-laptop
-sentinel history --host local
-```
+Repeat `--host` to monitor registered SSH destinations concurrently. Each
+worker reads Docker events through its own SSH socket forward and retries
+independently. SSH monitoring is read-only. See the [README demo](README.md#ssh-monitoring).
 
-The user verified ticket #1 for office-demo under ubuntu-laptop and empty
-local history. The old key produced an agent warning but login succeeded.
-The 11 host tests passed. The sandbox suite reported 584 passes and 78 failures
-in API, webhook and storage tests with socket and filesystem restrictions.
+**Live laptop results** (user terminal output, one Docker Engine):
 
-Repeat --host to run independent SSH event watchers. A simulated outage
-test covers one unreachable machine alongside a healthy watcher. Removed
-containers now report unavailable logs for generic exit codes 1 and 2.
-Next: validate simultaneous monitoring and reconnection on independent Docker
-Engines, then extend remote monitoring to periodic checks. Remote recovery and
-dashboard integration are later milestones.
+- Ticket #1 appeared under `ubuntu-laptop` with empty local history.
+- Ticket #2 arrived while `offline-demo` refused SSH connections on port 22222.
+- Ticket #3 at 09:15:17 confirmed the updated diagnosis for an automatically
+  removed container. Sentinel explained that logs were unavailable and advised
+  repeating without `--rm`. The unreachable destination continued retrying.
+
+**Recorded checks:** 91 host and diagnosis tests passed after the log fix.
+An earlier full suite run reported 586 passes and 78 failures in API, webhook
+and storage tests in the restricted environment. A full rerun on Ubuntu is pending.
+
+**Reconnect build:** The watcher reports recovery only after the Docker
+event stream opens. A simulated reconnect, crash and second outage passed
+in the 16-test host suite. See the README reconnect demo for the live check.
+
+**Live reconnect passed:** The user brought port 22222 online without
+restarting Sentinel. It reported recovery, captured ticket #4 for
+`reconnect-demo` under `offline-demo`, and detected the second outage when
+the forward closed. Both endpoints reached the laptop Engine.
+
+## GUI machine selection — 29 December 2026
+
+Home and Recovery reports have a machine selector. The local API resolves
+registered IDs, opens a temporary SSH socket forward for remote container
+lists and filters saved diagnoses and actions by machine. The remote view
+refreshes every 10 seconds and displays connection failures. The user confirmed
+the live selection and history checks. The GUI server can now run SSH event
+watchers directly.
+
+## SSH recovery and remote monitoring
+
+The user verified live machine selection, container listing and host-specific
+reports. Home now provides per-machine monitoring and optional automatic restart
+as well as confirmed manual restart. Sessions belong to the GUI server.
+See [the GUI guide](docs/GUI.md#remote-recovery) for policies and demo commands.
+Remote workers also check failed starts periodically and promote snapshots
+within the selected host. The event log supports the machine picker.
+
+Live tests on ubuntu-laptop used disposable Alpine containers, isolated history
+and an event stream restricted to the test container. The SSH GUI API verified
+manual and automatic recovery, failed restart detection and one attempt after a
+repeat crash. Chrome exercised the packaged manual restart, monitoring controls
+and recovery history.
+
+**Final checks:** 688 Python tests passed with loopback access, 37 of them in
+the host suite. Both frontend tests passed and the Vite bundle was rebuilt.
+The Chrome smoke test passed on the rebuilt GUI. Disposable test containers
+were removed. SSH logged an agent warning for the old key but authenticated.
+
+**Resume here:** Run the monitoring and recovery demos on independent Docker
+Engines. Only loopback SSH was available for the live checks. The temporary
+rootless Engine could not start because newuidmap was unavailable. The Ubuntu
+laptop and offline-demo share an Engine and cannot validate independent routing.
 
 ## Project purpose and architecture
 
-DockerSentinel is an alpha, local Docker monitoring and recovery tool. The Python application connects to one Docker Engine, detects container problems, diagnoses likely causes, compares current settings with a prior healthy run, records tickets in SQLite, optionally attempts selected recovery actions, and sends notifications. A local HTTP server exposes a JSON API and serves the browser interface.
+DockerSentinel monitors Docker containers, diagnoses failures and stores tickets in SQLite. The local watcher supports optional recovery and notifications. The CLI also supports concurrent SSH event streams through `sentinel/remote.py`, with registrations managed by `sentinel/hosts.py`.
 
 Typical workflow: the `Watcher` starts event, scanner, and memory workers; monitoring code gathers container inspection, logs, and image evidence; diagnosis rules classify the issue and compare it with stored snapshots; the store deduplicates and saves the ticket; the recovery engine selects a supported response when recovery is enabled; notifications are emitted and webhook delivery is queued. `--no-recover` provides monitor-only operation.
 
@@ -67,7 +104,7 @@ The recovery engine selects only supported actions. Existing playbooks cover res
 
 ## Database
 
-SQLite is stored at `~/.docker-sentinel/sentinel.db` on Linux/macOS or `%LOCALAPPDATA%\DockerSentinel\sentinel.db` on Windows; `SENTINEL_DB` can override the path. The source currently defines schema migration version 7 (the database guide’s “currently 6” statement is stale relative to `store.py`). Tables are:
+SQLite is stored at `~/.docker-sentinel/sentinel.db` on Linux/macOS or `%LOCALAPPDATA%\DockerSentinel\sentinel.db` on Windows; `SENTINEL_DB` can override the path. Use `sentinel db check` for the installed schema version. Tables are:
 
 - `diagnoses`: failure tickets and JSON findings/logs; unique by container ID, finish time, and trigger.
 - `snapshots`: per-run JSON settings, status, and application key; container ID is unique.
@@ -87,14 +124,14 @@ Migrations are append-only in `MIGRATIONS`; the version is held in `PRAGMA user_
 
 Python tests are named `tests/test_*.py` and use pytest. Frontend helper tests use Node’s built-in test runner (`npm test` in `frontend/`). The documented Python command is `python -m pytest`; the frontend build command is `npm run build`. CI workflow `.github/workflows/tests.yml` installs development requirements and the package, then runs `python -m pytest` on Ubuntu/Python 3.12 for pushes and pull requests.
 
-The repository documents commands and CI configuration, but this context document does not claim a test pass or coverage percentage: no test run was performed for this document, and no prior run output was found in the checked-in source/docs.
+See the session handoff above for recorded test results.
 
 ## Current limitations
 
 - README describes the project as alpha and reports testing on Linux (Fedora); package classifiers identify Linux. Windows data-path handling exists, but that is not proof of full Windows support.
 - Desktop pop-ups use Linux `notify-send`; Ansible setup and Docker group guidance are Linux-oriented.
 - The GUI/API is loopback-only and uses a per-start access token; it is not a multi-user or remote-access service and does not implement the proposed account roles/HTTPS architecture.
-- Each CLI watcher monitors one endpoint. The GUI monitors the local endpoint.
+- The CLI accepts multiple SSH hosts per watch command. The GUI monitors the local endpoint.
 - Recovery requires optional Ansible and its Docker collection. Recovery changes containers when enabled; monitor-only mode is available.
 - Logs and diagnostic evidence are persisted, so file permissions and redaction remain important.
 - A pre-deploy image test establishes that a container starts under test conditions, not that application behavior is correct (as documented in `docs/DETAILS.md`).

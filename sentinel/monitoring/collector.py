@@ -282,7 +282,7 @@ def close_when_stopped(stop, stream, finished):
             return
 
 
-def watch_events(client, on_problem, on_start, on_exit, stop=None):
+def watch_events(client, on_problem, on_start, on_exit, stop=None, *, on_ready=None):
     """
     Wait for Docker events until `stop` is set (forever if None): start -> on_start, die -> on_exit,
     crash or unhealthy -> on_problem. A "kill" event means the USER stopped it (docker stop, kill, rm -f),
@@ -297,6 +297,8 @@ def watch_events(client, on_problem, on_start, on_exit, stop=None):
         threading.Thread(target=close_when_stopped, args=(stop, stream, finished), daemon=True).start()
 
     try:
+        if on_ready and not (stop and stop.is_set()):
+            on_ready()
         handle_events(client, stream, killed_by_user, on_problem, on_start, on_exit, stop)
     finally:
         finished.set()
@@ -370,20 +372,22 @@ def scan_failed_starts(on_problem, on_tick, stop=None):
     while stop is None or not stop.is_set():
         on_tick(client)
 
-        filters = {"status": "created"}
-        containers = client.containers.list(all=True, filters=filters)
-
-        for container in containers:
-            evidence = get_evidence(client, container.id)
-            if evidence is None:
-                continue
-
-            if evidence["error"] == "":
-                continue
-
-            on_problem("failed to start", evidence)
+        check_failed_starts(client, on_problem)
 
         if stop is None:
             time.sleep(SCAN_INTERVAL)
         else:
             stop.wait(SCAN_INTERVAL)
+
+
+def check_failed_starts(client, on_problem):
+    """Inspect created containers on the supplied engine for missing start events."""
+    filters = {"status": "created"}
+    containers = client.containers.list(all=True, filters=filters)
+    for container in containers:
+        evidence = get_evidence(client, container.id)
+        if evidence is None:
+            continue
+        if evidence["error"] == "":
+            continue
+        on_problem("failed to start", evidence)

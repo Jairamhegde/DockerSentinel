@@ -86,6 +86,103 @@ sentinel history --host office-server  # saved tickets for a registered machine
 sentinel gui                   # graphical interface in your browser (no terminal commands needed afterwards)
 ```
 
+### SSH monitoring
+
+Register a machine once. Use a verified SSH host key, a key available to your
+SSH agent and an account with access to the remote Docker socket. The watcher
+forwards a private Unix socket over SSH. Remote monitoring diagnoses Docker
+events and saves tickets. In `python -m sentinel gui`, choose a registered
+machine on Home. Select **Monitor only** to collect tickets or **Monitor +
+auto-restart** to allow one restart per eligible crashed container during
+that session. **Restart** starts a selected exited container after confirmation.
+Check the outcome in Recovery reports and select the same machine in Event log.
+See [remote recovery](docs/GUI.md#remote-recovery) for the demo and limits.
+
+From the project folder with the virtual environment active, run:
+
+```bash
+python -m sentinel host add ubuntu-laptop 127.0.0.1 --user "$USER"
+python -m sentinel host test ubuntu-laptop
+python -m sentinel host add offline-demo 127.0.0.1 --port 22222 --user "$USER"
+python -m sentinel watch --host ubuntu-laptop --host offline-demo
+```
+
+Skip existing registrations listed by `python -m sentinel host list`. For this
+single-laptop demo, port 22222 should be unused. Stop other watchers of the
+same Docker Engine. Wait for the laptop to connect and the second destination
+to report unreachable. In another terminal run:
+
+```bash
+docker run --rm --name office-demo alpine:3.21 sh -c 'sleep 5; echo "Demo failure"; exit 1'
+```
+
+The deliberate exit should produce an `ubuntu-laptop` ticket while the other
+watcher retries. Docker may remove the container before logs are available.
+Omit `--rm` to retain it for inspection. After the ticket appears, press Ctrl+C
+in the watcher terminal and compare the histories there:
+
+```bash
+python -m sentinel history --host ubuntu-laptop
+python -m sentinel history --host offline-demo
+python -m sentinel history --host local
+```
+
+Only the laptop history should gain a ticket. Both addresses point to this
+computer. This demonstrates outage isolation with one working Docker Engine.
+
+#### Reconnect demo on Ubuntu
+
+Use the existing `offline-demo` registration on port 22222. Watch it alone
+for this test because the SSH forward below reaches the same Docker Engine
+as `ubuntu-laptop`. In terminal 1 start the watcher and wait for the outage:
+
+```bash
+python -m sentinel watch --host offline-demo
+```
+
+In terminal 2 forward a loopback-only port to your existing SSH server.
+Leave this command running. A successful forward normally stays quiet.
+
+```bash
+ssh -NT -o ExitOnForwardFailure=yes -L 127.0.0.1:22222:127.0.0.1:22 "$USER@127.0.0.1"
+```
+
+In terminal 3 verify the host key for the new port against the laptop's
+fingerprint before accepting it. Then trigger a failure after terminal 1
+prints the back-online and watching messages. Retries start at 30 seconds
+and double to a maximum of five minutes.
+
+```bash
+sudo ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
+ssh -p 22222 "$USER@127.0.0.1" 'echo connected'
+docker run --rm --name reconnect-demo alpine:3.21 sh -c 'sleep 5; exit 1'
+python -m sentinel history --host offline-demo
+```
+
+After the ticket appears, press Ctrl+C in terminal 2. Expect a new outage
+warning in terminal 1. Stop the watcher there with Ctrl+C. The temporary
+forward ends with terminal 2's SSH command.
+
+#### Verify two independent Docker Engines
+
+Use a second Linux VM or server with SSH socket forwarding, Docker access and
+a verified host key. Register it as `lab` using the SSH monitoring instructions.
+Stop other Sentinel watchers during this check. Run `docker pull alpine:3.21`
+on each machine first. From the checkout with the virtual environment active:
+
+```bash
+python -m sentinel host test lab
+python -m demos.two_engines ubuntu-laptop lab
+python -m demos.recovery ubuntu-laptop lab  # restart on lab and verify isolation
+```
+
+The demo checks both Engine IDs before creating containers. The laptop and
+its port 22222 forward share an ID, so that pair will be rejected. Once both
+watchers subscribe, the demo runs a disposable container with the same random
+name on each engine. The first exits with code 1 and the second with code 2.
+A pass requires two tickets with the correct machine IDs and exit codes.
+The watcher stops automatically and the tickets remain in history.
+
 ### Graphical interface
 
 `sentinel gui` starts a small local web page and opens it in your browser (it prints a private link; only your computer can reach it). From there you can start or stop monitoring (monitor only or automatic recovery), see every container and its problems and fixes, read a full recovery report for each problem, fix a broken start command in your source, test a new image before deploying it, set up alerts (desktop, webhook), and back up or clean the database. Monitoring keeps running while the page is closed, as long as the `sentinel gui` window is open. More: [docs/GUI.md](docs/GUI.md).

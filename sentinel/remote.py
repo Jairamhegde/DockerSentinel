@@ -10,9 +10,11 @@ from threading import Event, Lock, Thread
 
 import docker
 
-from sentinel import hosts
+from requests.exceptions import RequestException
+
 from sentinel.monitoring import collector, tracker
 from sentinel.storage import store
+from sentinel.recovery.remote import restart
 
 
 @contextmanager
@@ -43,7 +45,7 @@ def tunnel(host, stop):
                     process.kill()
 
 
-def monitor(client, host, show, stop):
+def monitor(client, host, show, stop, on_ready=None, session=None):
     host_id = host["id"]
 
     def problem(trigger, evidence):
@@ -53,6 +55,8 @@ def monitor(client, host, show, stop):
             message = f"[{host['name']}] Ticket #{ticket}: {evidence['name']} {trigger}"
             store.save_event("ticket", "diagnosis", message, host_id=host_id)
             print(message, flush=True)
+            if session and trigger == "crashed" and evidence["status"] == "exited":
+                session.recover(client, evidence)
             show(ticket, datetime.now().strftime("%H:%M:%S"), trigger, evidence, findings)
 
     def started(container_id):
@@ -61,10 +65,41 @@ def monitor(client, host, show, stop):
     def exited(container_id, code):
         tracker.record_exit(container_id, code, host_id=host_id)
 
-    client.ping()
+    engine_id = client.info()["ID"]
+
+    if session and engine_id != session.engine:
+        raise OSError("Docker Engine identity changed.")
+
+    finished = Event()
+
+    def scan():
+        while not finished.wait(collector.SCAN_INTERVAL):
+            if stop.is_set():
+                return
+            try:
+                tracker.promote_candidates(client, host_id=host_id)
+                collector.check_failed_starts(client, problem)
+            except (OSError, docker.errors.DockerException, RequestException) as error:
+                if not stop.is_set() and not finished.is_set():
+                    store.save_event("warning", "scan", f"Remote scan failed ({type(error).__name__}).",
+                                     host_id=host_id)
+                continue
+
+    scanner = Thread(target=scan, name="check-" + host["name"], daemon=True)
+
+    def ready():
+        scanner.start()
+        if on_ready:
+            on_ready()
+        print(f"Watching {host['name']} over SSH. Engine: {engine_id}. Ctrl+C to stop.", flush=True)
+
     tracker.record_running_containers(client, host_id=host_id)
-    print(f"Watching {host['name']} over SSH (monitor only). Ctrl+C to stop.", flush=True)
-    collector.watch_events(client, problem, started, exited, stop)
+    try:
+        collector.watch_events(client, problem, started, exited, stop, on_ready=ready)
+    finally:
+        finished.set()
+        if scanner.is_alive():
+            scanner.join(timeout=1)
     if not stop.is_set():
         raise OSError("Docker event stream ended.")
 
@@ -114,24 +149,34 @@ def watch_many(names, show):
             worker.join(max(0, deadline - time.monotonic()))
 
 
-def watch(host, show, stop):
+def watch(host, show, stop, session=None):
     name = host["name"]
     delay = 30
     offline = False
+
+    def connected():
+        nonlocal offline, delay
+        if session:
+            session.status = "watching"
+        if offline:
+            message = f"{name} is back online."
+            store.save_event("info", "ssh", message, host_id=host["id"])
+            print(message, flush=True)
+        offline = False
+        delay = 30
+
     while not stop.is_set():
         try:
             with tunnel(host, stop) as endpoint, closing(docker.DockerClient(base_url=endpoint, timeout=15)) as client:
-                client.ping()
-                if offline:
-                    message = f"{name} is back online."
-                    store.save_event("info", "ssh", message, host_id=host["id"])
-                    print(message, flush=True)
-                offline = False
-                delay = 30
-                monitor(client, host, show, stop)
-        except (OSError, docker.errors.DockerException) as error:
+                if session:
+                    monitor(client, host, show, stop, on_ready=connected, session=session)
+                else:
+                    monitor(client, host, show, stop, on_ready=connected)
+        except (OSError, docker.errors.DockerException, RequestException) as error:
             if stop.is_set():
                 return
+            if session:
+                session.status = "reconnecting"
             if not offline:
                 message = f"{name} unreachable ({type(error).__name__}). Retrying in {delay}s."
                 store.save_event("warning", "ssh", message, host_id=host["id"])
@@ -139,3 +184,35 @@ def watch(host, show, stop):
                 offline = True
             stop.wait(delay)
             delay = min(delay * 2, 300)
+
+
+class Session:
+    """A GUI-owned watcher. The recovery policy expires with this session."""
+
+    def __init__(self, host, engine, automatic):
+        self.host = host
+        self.engine = engine
+        self.automatic = automatic
+        self.attempted = set()
+        self.status = "connecting"
+        self.stop = Event()
+        self.worker = Thread(target=self.run, name="ssh-" + host["name"], daemon=True)
+
+    def run(self):
+        try:
+            watch(self.host, lambda *args: None, self.stop, session=self)
+        except Exception as error:
+            store.save_event("error", "ssh", f"Watcher stopped ({type(error).__name__}).",
+                             host_id=self.host["id"])
+        finally:
+            self.status = "stopped"
+
+    def recover(self, client, evidence):
+        container_id = evidence["id"]
+        if not self.automatic or self.stop.is_set() or container_id in self.attempted:
+            return
+        self.attempted.add(container_id)
+        ok, detail = restart(client, self.host, self.engine, container_id, evidence["name"],
+                             crash=evidence, stop=self.stop)
+        store.save_event("info" if ok else "warning", "recovery", evidence["name"] + ": " + detail,
+                         host_id=self.host["id"])

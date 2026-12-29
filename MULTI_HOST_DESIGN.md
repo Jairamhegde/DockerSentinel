@@ -2,7 +2,21 @@
 
 ## Status and evidence labels
 
-This is a design proposal, not an implementation report. **Verified existing** means supported by files in this checkout. **Proposed** means new behavior. **Unverified** means the repository or supplied notes do not establish the claim. `remote-hosts-explained.md` was available; the requested `CURRENT_PROJECT_CONTEXT.md` was not found in the repository root, so its contents could not inform this analysis. No Docker/Ubuntu tests were run and no results are claimed.
+This document describes the target architecture. The [project handoff](CURRENT_PROJECT_CONTEXT.md)
+tracks implementation and live results. As of 28 December 2026 the CLI supports
+registration, host-specific storage and concurrent SSH event streams. Sections
+below describing the original single-host implementation refer to the baseline.
+
+## Implemented GUI monitoring and recovery
+
+The browser uses the loopback API on laptop A. Each selected registration maps
+to an SSH socket forward to Docker on the destination. GUI sessions monitor
+events, check failed starts periodically and record host-specific diagnoses.
+Manual restart and opt-in automatic restart use the Docker SDK directly.
+The server verifies the engine, container identity and state before starting
+an exited container and verifies the outcome. SSH CLI watching stays read-only.
+See [the GUI guide](docs/GUI.md#remote-recovery) for the policy and live demos.
+Broader playbook changes and network dashboard access remain proposals.
 
 ## 1. Feasibility and technical challenges
 
@@ -28,7 +42,12 @@ Add `sentinel/hosts/registry.py` (host records and validation), `connection.py` 
 
 ## 5. SSH and remote Docker monitoring
 
-The notes say “SSH connects to Docker”; that is incomplete. **Verified:** current code uses Docker SDK `from_env`, which normally targets the local environment endpoint. The Docker SDK does not make arbitrary Docker API calls over a generic SSH login automatically. **Recommended first implementation:** use OpenSSH to create a per-host local TCP forward to a remote Docker TCP endpoint bound to loopback, then create the Docker SDK client against the local forwarded endpoint. Require remote Docker TLS where the daemon endpoint is not loopback; never expose an unauthenticated Docker TCP port. Alternative: Docker SDK support for SSH URLs may be evaluated, but must be proven against the selected SDK/paramiko/OpenSSH versions and streaming events before adoption. Do not assume it works merely because Docker CLI contexts support SSH.
+The CLI uses OpenSSH Unix socket forwarding. Each worker creates a temporary
+private socket and forwards it to `/var/run/docker.sock` on its registered machine.
+The Docker SDK reads events through this socket. The SSH account needs Docker
+socket access and the server must permit socket forwarding. The laptop demo
+verified this path using loopback. Independent engines and reconnection remain
+to be validated.
 
 Use strict known-host verification (no automatic trust-on-first-use for unattended production), explicit identity files, restricted SSH options, keepalives, connect/read timeouts, and one tunnel per host. Never interpolate user-supplied host strings into shell commands; pass argument arrays and validate fields. Tunnel loss invalidates the endpoint and must close/recreate clients. Confirm event-stream behavior through forwarding and fall back to periodic scans if needed. “No extra software on remote host” is plausible only if Docker’s API is safely reachable and SSH/OpenSSH is present; remote Ansible modules may require Python and compatible Docker modules.
 

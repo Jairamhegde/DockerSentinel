@@ -85,14 +85,14 @@ def is_running_well(state):
     return True
 
 
-def promote_candidates(client):
+def promote_candidates(client, *, host_id="local"):
     """
     Called every few seconds: candidates that have been running well for
     GOOD_AFTER_SECONDS become "good".
     """
     now = datetime.now()
 
-    for candidate in store.list_candidates():
+    for candidate in store.list_candidates(host_id=host_id):
         started = datetime.fromisoformat(candidate["taken_at"])
         age = (now - started).total_seconds()
         if age < GOOD_AFTER_SECONDS:
@@ -103,16 +103,17 @@ def promote_candidates(client):
         try:
             container = client.containers.get(container_id)
         except docker.errors.NotFound:
-            store.mark_snapshot(container_id, "unknown")
+            store.mark_snapshot(container_id, "unknown", host_id=host_id)
             continue
 
         state = container.attrs["State"]
 
         if is_running_well(state):
-            store.mark_snapshot(container_id, "good")
-            keep_good_image(client, candidate["app_key"], container.attrs["Image"])
+            store.mark_snapshot(container_id, "good", host_id=host_id)
+            if host_id == "local":
+                keep_good_image(client, candidate["app_key"], container.attrs["Image"])
         elif not state["Running"]:
-            record_exit(container_id, state["ExitCode"])
+            record_exit(container_id, state["ExitCode"], host_id=host_id)
 
 
 GOOD_IMAGE_REPOSITORY = "sentinel-good"
