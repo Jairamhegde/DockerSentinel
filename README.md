@@ -13,6 +13,14 @@ Monitor Docker containers on your computer and on registered Linux machines over
 
 The project is in alpha. Live recovery has been exercised through SSH on one Ubuntu laptop. Verification on two independent Docker Engines is pending.
 
+## How it works
+
+1. **Select a machine.** The GUI lists local Docker and registered SSH destinations. Selecting a machine loads its current containers. Start monitoring to capture new failures.
+2. **Detect a failure.** Sentinel listens for Docker events and periodically checks for containers that failed to start. Each SSH watcher retries its connection independently.
+3. **Diagnose the problem.** Sentinel gathers available Docker state, exit codes and recent logs. When a good snapshot exists for the same application on that machine, Sentinel compares settings to explain what changed.
+4. **Save a ticket.** Open **Recovery reports** for the diagnosis and suggested fix. Machine IDs keep histories separate even when container names match.
+5. **Verify recovery.** If you authorize an SSH restart, Sentinel checks the target, starts the exited container and observes it for four seconds. The recovery history records the result. Use **Event log** for connection changes.
+
 ## Install from source
 
 Use a Linux terminal. Laptop A runs Python, Sentinel and your browser. Laptop B runs Docker and an SSH server. You can start with just laptop A.
@@ -291,6 +299,7 @@ Use the same database in each terminal that shares registrations or history.
 
 | Command | Purpose |
 |---|---|
+| `sentinel test --no-images --no-test FOLDER` | Inspect Dockerfiles offline without pulling or testing image suggestions. Use `sentinel test --help` for more options. |
 | `sentinel notify-test` | Send a test pop-up and a test webhook message |
 | `sentinel gui [--start] [--no-recover] [--port N] [--no-browser]` | The graphical interface |
 | `sentinel build [docker build options] FOLDER` | `docker build` that offers a fix when an image in the Dockerfile does not exist (for example `FROM pyhon`) |
