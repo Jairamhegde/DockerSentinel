@@ -191,6 +191,47 @@ MIGRATIONS = [
         )
         """,
     ],
+    [
+        """CREATE TABLE hosts (
+            id TEXT PRIMARY KEY,
+            name TEXT UNIQUE NOT NULL COLLATE NOCASE,
+            address TEXT NOT NULL COLLATE NOCASE,
+            username TEXT NOT NULL,
+            port INTEGER NOT NULL,
+            UNIQUE(address, port)
+        )""",
+    ],
+    # Host identity survives deregistration. Legacy records belong to the local watcher.
+    [
+        "ALTER TABLE diagnoses RENAME TO old_diagnoses",
+        """CREATE TABLE diagnoses (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            detected_at TEXT NOT NULL, container_id TEXT NOT NULL,
+            container_name TEXT NOT NULL, image TEXT NOT NULL, trigger TEXT NOT NULL,
+            exit_code INTEGER NOT NULL, oom_killed INTEGER NOT NULL, error TEXT NOT NULL,
+            finished_at TEXT NOT NULL, findings TEXT NOT NULL, logs TEXT NOT NULL,
+            host_id TEXT NOT NULL DEFAULT 'local',
+            UNIQUE(host_id, container_id, finished_at, trigger)
+        )""",
+        "INSERT INTO diagnoses SELECT *, 'local' FROM old_diagnoses",
+        """UPDATE sqlite_sequence SET seq = MAX(seq, COALESCE(
+            (SELECT seq FROM sqlite_sequence WHERE name='old_diagnoses'), 0))
+            WHERE name='diagnoses'""",
+        "DROP TABLE old_diagnoses",
+        "CREATE INDEX idx_diagnoses_detected ON diagnoses (detected_at)",
+        "ALTER TABLE snapshots RENAME TO old_snapshots",
+        """CREATE TABLE snapshots (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, app_key TEXT NOT NULL,
+            container_id TEXT NOT NULL, taken_at TEXT NOT NULL, status TEXT NOT NULL,
+            data TEXT NOT NULL, host_id TEXT NOT NULL DEFAULT 'local',
+            UNIQUE(host_id, container_id)
+        )""",
+        "INSERT INTO snapshots SELECT *, 'local' FROM old_snapshots",
+        "DROP TABLE old_snapshots",
+        "CREATE INDEX idx_snapshots_app ON snapshots (host_id, app_key, status, taken_at)",
+        "ALTER TABLE actions ADD COLUMN host_id TEXT NOT NULL DEFAULT 'local'",
+        "ALTER TABLE events ADD COLUMN host_id TEXT NOT NULL DEFAULT 'local'",
+    ],
 ]
 
 
@@ -330,7 +371,7 @@ def prune(days=None, now=None):
               status = 'good'
               AND NOT EXISTS (
                   SELECT 1 FROM snapshots AS later
-                  WHERE later.app_key = snapshots.app_key AND later.status = 'good'
+                  WHERE later.host_id = snapshots.host_id AND later.app_key = snapshots.app_key AND later.status = 'good'
                     AND (later.taken_at > snapshots.taken_at
                          OR (later.taken_at = snapshots.taken_at AND later.id > snapshots.id))
               )
@@ -452,14 +493,14 @@ def check():
     return report
 
 
-def save_diagnosis(trigger, evidence, findings):
+def save_diagnosis(trigger, evidence, findings, *, host_id="local"):
     """
     Save one diagnosis. Returns (ticket_id, is_new): is_new is False if this exact failure was already saved, so callers
     notify only new problems. It looks for an existing ticket first, so ticket numbers stay continuous.
     """
     connection = connect()
 
-    existing_id = find_ticket(connection, trigger, evidence)
+    existing_id = find_ticket(connection, trigger, evidence, host_id=host_id)
     if existing_id is not None:
         connection.close()
         return existing_id, False
@@ -476,14 +517,15 @@ def save_diagnosis(trigger, evidence, findings):
         evidence["finished_at"],
         json.dumps(redact_all(findings)),
         redact(evidence["logs"]),
+        host_id,
     )
 
     cursor = connection.execute(
         """
         INSERT OR IGNORE INTO diagnoses
             (detected_at, container_id, container_name, image, trigger,
-             exit_code, oom_killed, error, finished_at, findings, logs)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             exit_code, oom_killed, error, finished_at, findings, logs, host_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         values,
     )
@@ -493,7 +535,7 @@ def save_diagnosis(trigger, evidence, findings):
         ticket_id = cursor.lastrowid
         is_new = True
     else:
-        ticket_id = find_ticket(connection, trigger, evidence)
+        ticket_id = find_ticket(connection, trigger, evidence, host_id=host_id)
         is_new = False
 
     connection.close()
@@ -501,13 +543,13 @@ def save_diagnosis(trigger, evidence, findings):
     return ticket_id, is_new
 
 
-def find_ticket(connection, trigger, evidence):
+def find_ticket(connection, trigger, evidence, *, host_id="local"):
     """
     Return the id of an already saved ticket for this exact failure, or None.
     """
     row = connection.execute(
-        "SELECT id FROM diagnoses WHERE container_id = ? AND finished_at = ? AND trigger = ?",
-        (evidence["id"], evidence["finished_at"], trigger),
+        "SELECT id FROM diagnoses WHERE host_id = ? AND container_id = ? AND finished_at = ? AND trigger = ?",
+        (host_id, evidence["id"], evidence["finished_at"], trigger),
     ).fetchone()
 
     if row is None:
@@ -516,15 +558,15 @@ def find_ticket(connection, trigger, evidence):
     return row["id"]
 
 
-def load_history(limit):
+def load_history(limit, *, host_id="local"):
     """
     Return the most recent diagnoses, newest first, as a list of dictionaries.
     """
     connection = connect()
 
     rows = connection.execute(
-        "SELECT * FROM diagnoses ORDER BY id DESC LIMIT ?",
-        (limit,),
+        "SELECT * FROM diagnoses WHERE host_id = ? ORDER BY id DESC LIMIT ?",
+        (host_id, limit),
     ).fetchall()
 
     history = []
@@ -555,26 +597,27 @@ def get_ticket(ticket_id):
     return ticket
 
 
-def save_action(container, action, result, attempt=0, detail=""):
+def save_action(container, action, result, attempt=0, detail="", *, host_id="local"):
     """
     Record one thing Sentinel did or decided about a container: the action (or "incident"), the result (ok, failed,
     recovered, gave_up, suggested), the attempt number (0 if it does not apply) and a short sentence.
     """
     connection = connect()
     connection.execute(
-        "INSERT INTO actions (at, container, action, attempt, result, detail) VALUES (?, ?, ?, ?, ?, ?)",
-        (datetime.now().isoformat(timespec="seconds"), container, action, attempt, result, redact(detail)[:1000]),
+        "INSERT INTO actions (at, container, action, attempt, result, detail, host_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (datetime.now().isoformat(timespec="seconds"), container, action, attempt, result, redact(detail)[:1000], host_id),
     )
     connection.commit()
     connection.close()
 
 
-def load_actions(limit=100):
+def load_actions(limit=100, *, host_id="local"):
     """
     The most recent recovery actions, newest first, as a list of dictionaries.
     """
     connection = connect()
-    rows = connection.execute("SELECT * FROM actions ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+    rows = connection.execute("SELECT * FROM actions WHERE host_id = ? ORDER BY id DESC LIMIT ?",
+                              (host_id, limit)).fetchall()
     connection.close()
 
     return [dict(row) for row in rows]
@@ -755,22 +798,24 @@ def outbox_summary():
     return summary
 
 
-def save_event(level, source, message):
+def save_event(level, source, message, *, host_id="local"):
     """
     Append one line to the activity log (level: info, warning, error, ticket,
     alert). Only the newest MAX_EVENTS lines are kept.
     """
     connection = connect()
-    cursor = connection.execute(
-        "INSERT INTO events (at, level, source, message) VALUES (?, ?, ?, ?)",
-        (datetime.now().isoformat(timespec="seconds"), level, source, redact(message)[:2000]),
+    connection.execute(
+        "INSERT INTO events (at, level, source, message, host_id) VALUES (?, ?, ?, ?, ?)",
+        (datetime.now().isoformat(timespec="seconds"), level, source, redact(message)[:2000], host_id),
     )
-    connection.execute("DELETE FROM events WHERE id <= ?", (cursor.lastrowid - MAX_EVENTS,))
+    connection.execute("DELETE FROM events WHERE host_id = ? AND id <= "
+                       "(SELECT id FROM events WHERE host_id = ? ORDER BY id DESC LIMIT 1 OFFSET ?)",
+                       (host_id, host_id, MAX_EVENTS))
     connection.commit()
     connection.close()
 
 
-def load_events(limit=200, after_id=0):
+def load_events(limit=200, after_id=0, *, host_id="local"):
     """
     Activity log lines with an id above `after_id`, newest first (at most
     `limit`). The interface passes the highest id it already has to get only
@@ -778,24 +823,25 @@ def load_events(limit=200, after_id=0):
     """
     connection = connect()
     rows = connection.execute(
-        "SELECT * FROM events WHERE id > ? ORDER BY id DESC LIMIT ?", (after_id, limit)
+        "SELECT * FROM events WHERE host_id = ? AND id > ? ORDER BY id DESC LIMIT ?",
+        (host_id, after_id, limit)
     ).fetchall()
     connection.close()
 
     return [dict(row) for row in rows]
 
 
-def good_snapshot_before(app_key, moment):
+def good_snapshot_before(app_key, moment, *, host_id="local"):
     """The newest "good" snapshot of the app taken at or before `moment`, or None."""
     connection = connect()
     row = connection.execute(
-        "SELECT taken_at, data FROM snapshots WHERE app_key = ? AND status = 'good' AND taken_at <= ? "
-        "ORDER BY taken_at DESC, id DESC LIMIT 1", (app_key, moment)).fetchone()
+        "SELECT taken_at, data FROM snapshots WHERE host_id = ? AND app_key = ? AND status = 'good' AND taken_at <= ? "
+        "ORDER BY taken_at DESC, id DESC LIMIT 1", (host_id, app_key, moment)).fetchone()
     connection.close()
     return None if row is None else {"taken_at": row["taken_at"], "data": json.loads(row["data"])}
 
 
-def save_snapshot(app_key, container_id, data):
+def save_snapshot(app_key, container_id, data, *, host_id="local"):
     """
     Save the settings of a container that just started, as a "candidate". If it already has a snapshot, "good" stays
     good (a restart does not undo that it worked); anything else becomes a fresh candidate.
@@ -805,26 +851,26 @@ def save_snapshot(app_key, container_id, data):
     now = datetime.now().isoformat(timespec="seconds")
 
     row = connection.execute(
-        "SELECT status FROM snapshots WHERE container_id = ?",
-        (container_id,),
+        "SELECT status FROM snapshots WHERE host_id = ? AND container_id = ?",
+        (host_id, container_id),
     ).fetchone()
 
     if row is None:
         connection.execute(
-            "INSERT INTO snapshots (app_key, container_id, taken_at, status, data) VALUES (?, ?, ?, ?, ?)",
-            (app_key, container_id, now, "candidate", json.dumps(data)),
+            "INSERT INTO snapshots (app_key, container_id, taken_at, status, data, host_id) VALUES (?, ?, ?, ?, ?, ?)",
+            (app_key, container_id, now, "candidate", json.dumps(data), host_id),
         )
     elif row["status"] != "good":
         connection.execute(
-            "UPDATE snapshots SET taken_at = ?, status = ?, data = ? WHERE container_id = ?",
-            (now, "candidate", json.dumps(data), container_id),
+            "UPDATE snapshots SET taken_at = ?, status = ?, data = ? WHERE host_id = ? AND container_id = ?",
+            (now, "candidate", json.dumps(data), host_id, container_id),
         )
 
     connection.commit()
     connection.close()
 
 
-def mark_snapshot(container_id, status):
+def mark_snapshot(container_id, status, *, host_id="local"):
     """
     Turn a "candidate" into "good" or "bad". A snapshot that is already
     good is not changed, because that run really did work.
@@ -832,19 +878,20 @@ def mark_snapshot(container_id, status):
     connection = connect()
 
     connection.execute(
-        "UPDATE snapshots SET status = ? WHERE container_id = ? AND status = 'candidate'",
-        (status, container_id),
+        "UPDATE snapshots SET status = ? WHERE host_id = ? AND container_id = ? AND status = 'candidate'",
+        (status, host_id, container_id),
     )
 
     connection.commit()
     connection.close()
 
 
-def list_candidates():
+def list_candidates(*, host_id="local"):
     connection = connect()
 
     rows = connection.execute(
-        "SELECT container_id, app_key, taken_at FROM snapshots WHERE status = 'candidate'"
+        "SELECT container_id, app_key, taken_at FROM snapshots WHERE host_id = ? AND status = 'candidate'",
+        (host_id,),
     ).fetchall()
 
     candidates = []
@@ -856,7 +903,7 @@ def list_candidates():
     return candidates
 
 
-def get_snapshot(container_id):
+def get_snapshot(container_id, *, host_id="local"):
     """
     The saved snapshot of one container, or None.
     Used when a --rm container is already gone by the time it fails.
@@ -864,8 +911,8 @@ def get_snapshot(container_id):
     connection = connect()
 
     row = connection.execute(
-        "SELECT app_key, data FROM snapshots WHERE container_id = ?",
-        (container_id,),
+        "SELECT app_key, data FROM snapshots WHERE host_id = ? AND container_id = ?",
+        (host_id, container_id),
     ).fetchone()
 
     connection.close()
@@ -880,16 +927,16 @@ def get_snapshot(container_id):
     return snapshot
 
 
-def last_good_snapshot(app_key):
+def last_good_snapshot(app_key, *, host_id="local"):
     """
     The most recent run of this app that worked, or None.
     """
     connection = connect()
 
     row = connection.execute(
-        "SELECT taken_at, data FROM snapshots WHERE app_key = ? AND status = 'good' "
+        "SELECT taken_at, data FROM snapshots WHERE host_id = ? AND app_key = ? AND status = 'good' "
         "ORDER BY taken_at DESC, id DESC LIMIT 1",
-        (app_key,),
+        (host_id, app_key),
     ).fetchone()
 
     connection.close()

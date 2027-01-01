@@ -211,6 +211,7 @@ def run_gui(arguments):
 
     watcher = Watcher(printer=safe_print)
     server = api.ApiServer(watcher, port=arguments.port)
+    server.allow_remote_recovery = not arguments.no_recover
     try:
         server.start()
     except OSError as error:
@@ -631,8 +632,10 @@ def run_compose(arguments):
     sys.exit(code)
 
 
-def run_history(limit):
-    history = store.load_history(limit)
+def run_history(limit, name="local"):
+    from sentinel import hosts
+    history = store.load_history(limit, host_id=hosts.resolve(name))
+    print(f"Machine: {name}")
 
     if len(history) == 0:
         print("No problems saved yet.")
@@ -684,12 +687,16 @@ def main():
     )
     commands = parser.add_subparsers(dest="command", required=True)
 
+    from sentinel import hosts
+    hosts.register(commands)
     commands.add_parser("check", help="check all containers right now")
     watch_parser = commands.add_parser("watch", help="keep watching, recover containers and notify the owner")
+    watch_parser.add_argument("--host", action="append", help="repeat for multiple SSH machines (monitor only)")
     watch_parser.add_argument("--no-recover", action="store_true",
                               help="only diagnose and notify, never change containers")
 
     history_parser = commands.add_parser("history", help="show saved problems")
+    history_parser.add_argument("--host", default="local", help="registered machine name or local")
     history_parser.add_argument("-n", type=int, default=10, help="how many to show (default 10)")
 
     commands.add_parser("demo", help="see what Sentinel does, with a fake app (about 10 seconds)")
@@ -754,12 +761,18 @@ def main():
     arguments = parser.parse_args()
 
     try:
-        if arguments.command == "check":
+        if arguments.command == "host":
+            hosts.run(arguments)
+        elif arguments.command == "check":
             run_check()
         elif arguments.command == "notify-test":
             run_notify_test()
         elif arguments.command == "watch":
-            run_watch(not arguments.no_recover)
+            if arguments.host and arguments.host != ["local"]:
+                from sentinel.remote import watch_many
+                watch_many(arguments.host, show_ticket)
+            else:
+                run_watch(not arguments.no_recover)
         elif arguments.command == "db":
             run_db(arguments)
         elif arguments.command == "try-image":
@@ -771,7 +784,7 @@ def main():
         elif arguments.command == "gui":
             run_gui(arguments)
         elif arguments.command == "history":
-            run_history(arguments.n)
+            run_history(arguments.n, arguments.host)
         elif arguments.command == "demo":
             demo.run_demo(connect_to_docker())
     except KeyboardInterrupt:

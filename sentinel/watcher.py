@@ -407,35 +407,40 @@ class Watcher:
             self.api_client = None      # build a fresh connection next time
             return False, type(error).__name__ + ": " + str(error), []
 
-        rows = []
-        for item in raw:
-            names = item.get("Names") or ["/" + str(item.get("Id", ""))[:12]]
-            name = names[0].lstrip("/")
-            labels = item.get("Labels") or {}
-            text = item.get("Status", "")
+        return True, "", container_rows(raw)
 
-            health = ""
-            for word in ("unhealthy", "healthy", "starting"):
-                if "(" + word in text or "health: " + word in text:
-                    health = word
-                    break
 
-            app_key = changes.app_key({"Name": "/" + name, "Config": {"Labels": labels, "Image": item.get("Image", "")}})
-            good = store.last_good_snapshot(app_key)
+def container_rows(raw, host_id="local"):
+    """Format Docker's container summaries using only this machine's history."""
+    rows = []
+    for item in raw:
+        names = item.get("Names") or ["/" + str(item.get("Id", ""))[:12]]
+        name = names[0].lstrip("/")
+        labels = item.get("Labels") or {}
+        text = item.get("Status", "")
 
-            rows.append({
-                "id": str(item.get("Id", ""))[:12],
-                "name": name,
-                "image": item.get("Image", ""),
-                "state": item.get("State", ""),
-                "status": text,
-                "exit_code": exit_code_from_status(text),
-                "created": item.get("Created"),
-                "health": health,
-                "app_key": app_key,
-                "archived": naming.is_archived(name),
-                "last_good": good["taken_at"] if good else None,
-            })
+        health = ""
+        for word in ("unhealthy", "healthy", "starting"):
+            if "(" + word in text or "health: " + word in text:
+                health = word
+                break
 
-        rows.sort(key=lambda row: row["name"])
-        return True, "", rows
+        app_key = changes.app_key({"Name": "/" + name, "Config": {"Labels": labels, "Image": item.get("Image", "")}})
+        good = store.last_good_snapshot(app_key, host_id=host_id)
+
+        rows.append({
+            "id": str(item.get("Id", "")) if host_id != "local" else str(item.get("Id", ""))[:12],
+            "name": name,
+            "image": item.get("Image", ""),
+            "state": item.get("State", ""),
+            "status": text,
+            "exit_code": exit_code_from_status(text),
+            "created": item.get("Created"),
+            "health": health,
+            "app_key": app_key,
+            "archived": naming.is_archived(name),
+            "last_good": good["taken_at"] if good else None,
+        })
+
+    rows.sort(key=lambda row: row["name"])
+    return rows

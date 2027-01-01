@@ -786,6 +786,19 @@ def check_general_exit(evidence):
         fix = ("Check the arguments in CMD / ENTRYPOINT (or 'command:' in docker-compose.yml) and the script "
                "for typos or a syntax error. The full message is in the logs:")
 
+    if evidence.get("auto_remove") or evidence.get("status") == "removed":
+        cause = f"The app exited with code {exit_code}."
+        if last_line:
+            cause += " Its last log line was: " + last_line
+        else:
+            cause += " Sentinel could not capture logs before the container was removed."
+        fix = "Run it again without --rm to keep the container available for inspection."
+        command = ""
+
+    elif not evidence.get("logs_available", True):
+        cause = f"The app exited with code {exit_code}. Docker could not provide its logs."
+        fix = "Check the container's logging driver and log access."
+
     finding = make_finding(cause, fix, command)
     finding["generic"] = True
 
