@@ -67,3 +67,82 @@ The API (JSON, every route needs the token header):
 | `POST /api/source-check`, `GET /api/source-check/<id>`, `POST .../choose` | Check the image names of a project folder, and change a line |
 
 Security rules (see the top of `sentinel/interface/api.py`): 127.0.0.1 only, a random token per start, Host and Origin checks, small JSON bodies. The page source is in `frontend/` (see `frontend/README.md`). The look comes from the approved design: light blue and white, thin borders, Figtree and IBM Plex Mono.
+
+
+## Remote recovery
+
+Run the GUI on laptop A. On Home choose laptop B from the Machine menu.
+For a local rehearsal choose the registered SSH destination `ubuntu-laptop`.
+Viewing a list opens a temporary connection. Start monitoring to subscribe
+to new Docker events. Use one watcher per destination for the demo.
+
+- **Monitor only** collects tickets and blocks restart controls on this machine.
+- **Monitor + auto-restart** asks for confirmation. Once the stream is watching,
+  a fresh crash can cause one start per container ID for the session. Containers
+  managed by Docker restart policies, automatically removed containers and
+  Sentinel's own candidates and archives are skipped. The event watcher ignores
+  user kills. A second crash is diagnosed but does not cause a retry loop.
+- **Stop monitoring** ends the selected GUI session. Switching machines or
+  closing the tab leaves monitoring active until you stop it or exit the GUI
+  server. Reconnecting preserves the attempt limit. Starting a new session resets it.
+- **Restart** is available for eligible exited containers when monitoring is
+  off or automatic. Confirm the machine and container. Sentinel verifies the
+  Engine ID, full container ID, name and exit state over SSH before starting it.
+  It checks that the same run stays up for four seconds and checks Docker health
+  where configured. Review failures and uncertain outcomes before retrying.
+  Recovery reports shows the selected machine's history. Manual restart uses
+  the existing container and its original configuration.
+- `sentinel gui --no-recover` disables both SSH recovery modes. The local
+  watcher has its own settings. CLI SSH watchers observe only.
+
+### Laptop demo
+
+On the selected machine, run the following commands one at a time. The first
+run creates a marker and deliberately exits with code 1. The next start
+uses that marker and runs for five minutes. Use fresh names for each run.
+
+```bash
+docker run -d --network none --name manual-demo alpine:3.21 sh -c 'if [ ! -e /once ]; then touch /once; exit 1; fi; exec sleep 300'
+```
+
+Refresh Home after the exit. Click **Restart** beside manual-demo and confirm.
+Verify the running state and the action under Recovery reports. Select
+**Monitor + auto-restart** on an isolated demo machine, wait for **watching**,
+then run:
+
+```bash
+docker run -d --network none --name auto-demo alpine:3.21 sh -c 'if [ ! -e /once ]; then touch /once; sleep 4; exit 1; fi; exec sleep 300'
+```
+
+Refresh after ten seconds. Check the ticket and automatic recovery result.
+Stop monitoring, then remove the two demo containers on that machine:
+
+```bash
+docker rm -f manual-demo auto-demo
+```
+
+### Independent engine verification
+
+Register two SSH machines with different Engine IDs and pull `alpine:3.21`
+on each. Stop existing watchers. From the project root on laptop A run:
+
+```bash
+python -m demos.two_engines ubuntu-laptop lab
+python -m demos.recovery ubuntu-laptop lab
+```
+
+The second command creates two disposable containers with the same name,
+restarts the one on lab through the GUI API handler and checks that the first
+one stayed exited. It verifies host-specific recovery history and removes
+both examples. Both commands reject aliases of the same Engine.
+
+### Remote API
+
+Authenticated JSON requests use the local GUI token and origin checks.
+`GET /api/hosts` lists IDs and names. Select a registered ID using `?host=ID`
+on containers, tickets, individual tickets, actions and events. The container
+response includes `engine`, `mode`, `connection`, `can_recover` and full remote IDs.
+POST to `/api/remote/monitor`, `/api/remote/automatic` or `/api/remote/stop` with
+`machine` (registration ID), `name` (registered name) and `engine` (Docker ID).
+Stop only requires machine and name. POST `/api/remote/restart` additionally
+requires `id` (full container ID) and `container` (container name).

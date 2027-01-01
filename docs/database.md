@@ -7,8 +7,15 @@ DockerSentinel keeps everything in one embedded **SQLite** file. There is no dat
 | File | `~/.docker-sentinel/sentinel.db`, on Windows `%LOCALAPPDATA%\\DockerSentinel\\sentinel.db` (change with `SENTINEL_DB`) |
 | Settings file | `config.json` in the same folder: the webhook address, desktop on/off, alert kinds and limits saved from the interface (owner-readable only, **not** in the database) |
 | Code | `sentinel/storage/store.py` (schema, migrations, prune, truncate, backup) |
-| Schema version | stored in `PRAGMA user_version` (currently **6**) |
+| Schema version | stored in `PRAGMA user_version` (see sentinel db check) |
 | Retention | forever by default; removed only by `sentinel db prune` / `truncate`, or if `SENTINEL_RETENTION_DAYS` is set |
+
+## Machine identity
+
+Diagnoses, snapshots, actions and events carry a host_id. Existing records use
+`local`. Registered machines use the UUID from the hosts table. Removing a
+registration preserves its records. Registering the same name again creates a
+new identity. Ticket deduplication and snapshot selection use the host ID.
 
 ## Overview
 

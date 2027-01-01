@@ -52,6 +52,9 @@ function AccessNeeded() {
 /** The whole application. */
 export default function App() {
   const [route, setRoute] = useState(() => parseRoute(window.location.hash))
+  const [machine, setMachine] = useState('local')
+  const machines = usePolling(() => get('/api/hosts'), 10000)
+  const machineName = machines.data?.hosts.find((host) => host.id === machine)?.name
   const status = usePolling(() => get('/api/status'), LIVE_MS)
 
   useEffect(() => {
@@ -94,7 +97,22 @@ export default function App() {
         </div>
       </header>
       <main>
-        <Page status={status.data} statusError={status.error} reloadStatus={status.reload} param={route.param} />
+        {['containers', 'reports', 'events'].includes(route.page) ? (
+          <div className="machine-picker">
+            <label htmlFor="machine">Machine</label>
+            <select id="machine" value={machine} onChange={(event) => {
+              setMachine(event.target.value)
+              if (route.param) window.location.hash = '#/' + route.page
+            }}>
+              {(machines.data?.hosts || [{ id: 'local', name: 'This computer' }]).map((host) =>
+                <option key={host.id} value={host.id}>{host.name}</option>)}
+              {machine !== 'local' && !machines.data?.hosts.some((host) => host.id === machine) ?
+                <option value={machine}>Unavailable machine</option> : null}
+            </select>
+            {machines.error ? <span role="alert">Could not refresh machines</span> : null}
+          </div>
+        ) : <div className="machine-picker">This computer</div>}
+        <Page key={machine + route.page} machine={machine} machineName={machineName} status={status.data} statusError={status.error} reloadStatus={status.reload} param={route.param} />
       </main>
     </>
   )

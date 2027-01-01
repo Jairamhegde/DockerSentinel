@@ -23,7 +23,7 @@ from sentinel.storage import store
 GOOD_AFTER_SECONDS = float(os.environ.get("SENTINEL_STABLE_SECONDS") or 30)
 
 
-def record_start(client, container_id):
+def record_start(client, container_id, *, host_id="local"):
     """
     Called on every "start" event: save the container's settings.
     """
@@ -38,20 +38,20 @@ def record_start(client, container_id):
     key = changes.app_key(container.attrs)
     build = collector.get_build_steps(client, container.attrs["Image"])
     data = changes.flatten(container.attrs, build)
-    store.save_snapshot(key, container_id, data)
+    store.save_snapshot(key, container_id, data, host_id=host_id)
 
 
-def record_exit(container_id, exit_code):
+def record_exit(container_id, exit_code, *, host_id="local"):
     """
     Called on every "die" event.
     """
     if exit_code == 0 or exit_code == 143:
-        store.mark_snapshot(container_id, "good")
+        store.mark_snapshot(container_id, "good", host_id=host_id)
     else:
-        store.mark_snapshot(container_id, "bad")
+        store.mark_snapshot(container_id, "bad", host_id=host_id)
 
 
-def record_running_containers(client):
+def record_running_containers(client, *, host_id="local"):
     """
     When Sentinel starts, containers that are already running have no
     snapshot yet. Save them as candidates so they can become "good".
@@ -66,7 +66,7 @@ def record_running_containers(client):
         return
     for container in containers:
         try:
-            record_start(client, container.id)
+            record_start(client, container.id, host_id=host_id)
         except Exception as error:
             print("[tracker] skipped " + container.name + " at start (" + type(error).__name__ + ").")
 
@@ -85,14 +85,14 @@ def is_running_well(state):
     return True
 
 
-def promote_candidates(client):
+def promote_candidates(client, *, host_id="local"):
     """
     Called every few seconds: candidates that have been running well for
     GOOD_AFTER_SECONDS become "good".
     """
     now = datetime.now()
 
-    for candidate in store.list_candidates():
+    for candidate in store.list_candidates(host_id=host_id):
         started = datetime.fromisoformat(candidate["taken_at"])
         age = (now - started).total_seconds()
         if age < GOOD_AFTER_SECONDS:
@@ -103,16 +103,17 @@ def promote_candidates(client):
         try:
             container = client.containers.get(container_id)
         except docker.errors.NotFound:
-            store.mark_snapshot(container_id, "unknown")
+            store.mark_snapshot(container_id, "unknown", host_id=host_id)
             continue
 
         state = container.attrs["State"]
 
         if is_running_well(state):
-            store.mark_snapshot(container_id, "good")
-            keep_good_image(client, candidate["app_key"], container.attrs["Image"])
+            store.mark_snapshot(container_id, "good", host_id=host_id)
+            if host_id == "local":
+                keep_good_image(client, candidate["app_key"], container.attrs["Image"])
         elif not state["Running"]:
-            record_exit(container_id, state["ExitCode"])
+            record_exit(container_id, state["ExitCode"], host_id=host_id)
 
 
 GOOD_IMAGE_REPOSITORY = "sentinel-good"
@@ -137,12 +138,12 @@ def keep_good_image(client, app_key, image_id):
         print("[tracker] could not keep the good image of " + app_key + " (" + type(error).__name__ + ").")
 
 
-def find_changes(evidence):
+def find_changes(evidence, *, host_id="local"):
     """
     Compare a failing container with the last good run of the same app. Returns a finding, or None when there is
     no earlier good run (for example the very first run).
     """
-    good, data = load_runs(evidence)
+    good, data = load_runs(evidence, host_id=host_id)
     if good is None:
         return None
 
@@ -150,7 +151,7 @@ def find_changes(evidence):
     return changes.explain(differences, evidence, good["taken_at"])
 
 
-def load_runs(evidence):
+def load_runs(evidence, *, host_id="local"):
     """
     (last good snapshot, settings of the failing run), or (None, None)
     when there is nothing to compare with.
@@ -159,13 +160,13 @@ def load_runs(evidence):
     data = evidence["snapshot"]
 
     if data is None:
-        saved = store.get_snapshot(evidence["id"])
+        saved = store.get_snapshot(evidence["id"], host_id=host_id)
         if saved is None:
             return None, None
         app_key = saved["app_key"]
         data = saved["data"]
 
-    good = store.last_good_snapshot(app_key)
+    good = store.last_good_snapshot(app_key, host_id=host_id)
     if good is None:
         return None, None
 
@@ -196,14 +197,14 @@ def version_match(evidence):
     return None if good is None else changes.similarity(good["data"], data)
 
 
-def diagnose_with_history(evidence):
+def diagnose_with_history(evidence, *, host_id="local"):
     """
     The normal rules, plus "what changed since it last worked?" when there is an earlier good run. Real changes
     replace the generic "not a known pattern" finding.
     """
     findings = rules.diagnose(evidence)
 
-    change_finding = find_changes(evidence)
+    change_finding = find_changes(evidence, host_id=host_id)
     if change_finding is None:
         return findings
 
