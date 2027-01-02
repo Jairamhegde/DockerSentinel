@@ -1,5 +1,4 @@
-# DockerSentinel recovery: restart a container whose failure looks temporary.
-# Variables: container_name, container_image (image ID, so it is NOT re-created).
+
 - name: "DockerSentinel - restart container"
   hosts: localhost
   connection: local

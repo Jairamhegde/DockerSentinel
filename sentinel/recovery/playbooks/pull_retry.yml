@@ -1,6 +1,4 @@
-# DockerSentinel recovery: pull an image again (up to 3 tries) after a TEMPORARY failure, then start the container as it is.
-# The image is always the one the container is configured with, never a name read from logs.
-# Variables: container_name, container_image (image ID, so it is NOT re-created), image_reference (name and tag).
+
 - name: "DockerSentinel - pull image again"
   hosts: localhost
   connection: local

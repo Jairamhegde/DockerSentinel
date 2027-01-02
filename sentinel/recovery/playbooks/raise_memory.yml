@@ -1,5 +1,4 @@
-# DockerSentinel recovery: raise the memory limit of a container killed for running out of memory (docker update, not re-created).
-# Variables: container_name, container_image (image ID), memory (new limit in bytes), memory_swap (left out if swap is unlimited).
+
 - name: "DockerSentinel - raise memory limit"
   hosts: localhost
   connection: local

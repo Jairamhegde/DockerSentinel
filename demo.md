@@ -114,6 +114,12 @@ CMD ["shh", "app.sh"]
 
 ```
 
+```bash
+docker build -f demos/04-rollback/Dockerfile.good -t d-rollback:good demos/04-rollback
+
+docker build -f demos/04-rollback/Dockerfile.bad -t d-rollback:bad demos/04-rollback
+```
+
 
 ## B. Sentinel DIAGNOSES it and calls a human (`give_up`, no blind restarts)
 
@@ -349,23 +355,53 @@ Expect: "`app.py` is started here, but the Dockerfile never copies it into the i
 
 ---
 
+## E. Docker Compose
+
+### 19. A dependency is down → root cause, no blind restart
+`demos/19-compose-cause/compose.yaml`: `web` depends on `db`; `db` dies after 5 s, `web` after 20 s.
+```bash
+sentinel watch --no-recover                                  # Terminal 1, start it first
+docker compose -f demos/19-compose-cause/compose.yaml up -d  # Terminal 2
+```
+Expect: after about 20 s, "web failed because 'db' is down".
+Turn monitoring off in `sentinel gui` first, or it restarts `db` while you watch.
+
+### 20. A build fails → which service and which step
+```bash
+sentinel compose -f demos/20-compose-build/compose.yaml build
+```
+Expect: "The build of service 'api' failed at step 'RUN exit 3'".
+
+### 21. Wrong image name in the compose file (needs internet)
+```bash
+cp demos/21-compose-image/broken/compose.yaml demos/21-compose-image/compose.yaml
+sentinel compose -f demos/21-compose-image/compose.yaml up -d
+```
+Expect: `nginx:alpin` does not exist; choose 1 (`nginx:alpine`), the line is fixed and the service starts.
+
+### 22
+
+docker compose -f demos/22-compose-recover/compose.yaml up -d
+
+
 ## Summary table
 
-| #     | Folder                            | Diagnosis                                   | Recovery                        |
-| ----- | --------------------------------- | ------------------------------------------- | ------------------------------- |
-| 1     | `01-restart`                      | cannot reach another service                | `restart`                       |
-| 2     | `02-memory`                       | out of memory                               | `raise_memory`                  |
-| 3     | `03-health`                       | health check failing                        | `restart`                       |
-| 4     | `04-rollback`                     | bad build / command changed                 | `rollback`                      |
-| 5–6   | `05-env`, `06-envbad`             | missing / invalid env variable              | `give_up`                       |
-| 7     | `07-cmd`                          | command not found (127)                     | `give_up`                       |
-| 8     | `08-exec`                         | not executable (126)                        | `give_up`                       |
-| 9     | `09-port`                         | port already allocated                      | `give_up`                       |
-| 10–12 | `10-file`, `11-perm`, `12-module` | file missing / permission / library missing | `give_up`                       |
-| 13    | `13-loop`                         | crash loop                                  | `give_up`                       |
-| 14    | `14-again`                        | repeated failure                            | restart ×N, then `give_up`      |
-| 15    | `15-leak`                         | memory leak                                 | warning only                    |
-| 16–18 | `16-test`, `17-image`, `18-start` | mistakes in the Dockerfile before building  | one-click fix (you press Apply) |
+| #     | Folder                                                     | Diagnosis                                   | Recovery                                      |
+| ----- | ---------------------------------------------------------- | ------------------------------------------- | --------------------------------------------- |
+| 1     | `01-restart`                                               | cannot reach another service                | `restart`                                     |
+| 2     | `02-memory`                                                | out of memory                               | `raise_memory`                                |
+| 3     | `03-health`                                                | health check failing                        | `restart`                                     |
+| 4     | `04-rollback`                                              | bad build / command changed                 | `rollback`                                    |
+| 5–6   | `05-env`, `06-envbad`                                      | missing / invalid env variable              | `give_up`                                     |
+| 7     | `07-cmd`                                                   | command not found (127)                     | `give_up`                                     |
+| 8     | `08-exec`                                                  | not executable (126)                        | `give_up`                                     |
+| 9     | `09-port`                                                  | port already allocated                      | `give_up`                                     |
+| 10–12 | `10-file`, `11-perm`, `12-module`                          | file missing / permission / library missing | `give_up`                                     |
+| 13    | `13-loop`                                                  | crash loop                                  | `give_up`                                     |
+| 14    | `14-again`                                                 | repeated failure                            | restart ×N, then `give_up`                    |
+| 15    | `15-leak`                                                  | memory leak                                 | warning only                                  |
+| 16–18 | `16-test`, `17-image`, `18-start`                          | mistakes in the Dockerfile before building  | one-click fix (you press Apply)               |
+| 19–21 | `19-compose-cause`, `20-compose-build`, `21-compose-image` | Docker Compose problems                     | root cause / explanation / you pick the image |
 
 **Not shown live:** `retry_pull` (registry unreachable or rate limit). A failed `docker run` never creates a
 container, so there is nothing for Sentinel to watch. It is covered by the unit tests and by `python3 live_test.py`.
@@ -376,7 +412,8 @@ container, so there is nothing for Sentinel to watch. It is covered by the unit 
 sentinel history -n 20                                                   # all saved tickets
 docker rm -f $(docker ps -aq --filter name=d-) 2>/dev/null               # remove every demo container
 docker rmi -f $(docker images -q "d-*") 2>/dev/null                      # remove every demo image
-rm -f demos/16-test/Dockerfile demos/17-image/Dockerfile demos/18-start/Dockerfile   # the copies part D made
+for f in demos/19-*/compose.yaml demos/20-*/compose.yaml demos/21-*/compose.yaml; do [ -f "$f" ] && docker compose -f "$f" down; done
+rm -f demos/16-test/Dockerfile demos/17-image/Dockerfile demos/18-start/Dockerfile demos/21-compose-image/compose.yaml   # the copies the demos made
 ```
 Press Ctrl+C in Terminal 1 to stop Sentinel.
 

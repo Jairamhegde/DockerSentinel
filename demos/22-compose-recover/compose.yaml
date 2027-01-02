@@ -1,0 +1,6 @@
+# api fails once, then works: the marker file survives a restart.
+name: d-recover
+services:
+  api:
+    image: alpine
+    command: sh -c "if [ ! -f /tmp/started ]; then touch /tmp/started; sleep 5; echo 'db:5432 connect connection refused'; exit 1; fi; echo 'app running'; sleep 3600"
