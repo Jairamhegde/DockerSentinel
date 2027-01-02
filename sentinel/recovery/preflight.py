@@ -216,7 +216,7 @@ def remove_quietly(container):
         pass
 
 
-def replace_container(client, name, image, drop_env=""):
+def replace_container(client, name, image, drop_env="", *, docker_host=None):
     """
     Replace the container `name` with one made from `image`, keeping its settings. The old container is kept
     as "<name>-previous-<time>" and put back if the replacement fails. Returns (ok, message). Never raises.
@@ -244,7 +244,10 @@ def replace_container(client, name, image, drop_env=""):
     if kept is None:
         return False, "not replacing: " + message + ". Nothing was changed."
 
-    ok, output = automation.run_playbook("rollback", variables)
+    if docker_host:
+        ok, output = automation.run_playbook("rollback", variables, docker_host=docker_host)
+    else:
+        ok, output = automation.run_playbook("rollback", variables)
     if not ok:
         restored = archive.restore(client, kept)
         return False, "the replacement failed (" + (output.splitlines()[-1] if output else "unknown") + "); " + restored

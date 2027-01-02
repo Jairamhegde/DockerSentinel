@@ -18,7 +18,10 @@ frontend/dist/
 
 #DOC FILES
 *.pdf
+*.doc
 *.docx
+*.ppt
+*.pptx
 
 implimented.md
 plan.md

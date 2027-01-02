@@ -1,10 +1,13 @@
 // One container in full: facts, what happened, what changed, and the recovery report.
 
-import { get } from '../../api.js'
-import { Lamp } from '../../components.jsx'
+import { useState } from 'react'
+import { get, post } from '../../api.js'
+import { Lamp, Notice } from '../../components.jsx'
 import QuickFix from '../../QuickFix.jsx'
+import VersionRollback from '../../VersionRollback.jsx'
 import { actionLabel, parseChange, plainText, resultLabel, splitFindings } from '../../format.js'
 import { usePolling } from '../../hooks.js'
+import { machineUrl } from '../../machines.js'
 import { isUp } from './ContainerList.jsx'
 
 /** Words for the recovery label: did Sentinel fix it, does a person have to, or was nothing needed. */
@@ -26,13 +29,38 @@ function Fact({ label, value, bad, mono }) {
 }
 
 /** `row` is the container with its `ticket` (newest problem) and `step` (newest action), either may be null. */
-export default function ContainerDetail({ row, onBack }) {
+export default function ContainerDetail({ row, onBack, machine = 'local', machineName = 'This computer', engine = '', canRecover = true, onChanged }) {
+  const isRemote = machine !== 'local'
   const ticket = row.ticket
   // The list only has the short ticket, so the full one (with "what changed") is loaded here.
-  const full = usePolling(() => (ticket ? get('/api/tickets/' + ticket.id) : Promise.resolve(null)), 0, [ticket ? ticket.id : 0])
+  const full = usePolling(
+    () => (ticket ? get(machineUrl('/api/tickets/' + ticket.id, machine)) : Promise.resolve(null)),
+    0,
+    [ticket ? ticket.id : 0, machine],
+  )
   const { change } = splitFindings(full.data ? full.data.ticket.findings : [])
   const changes = change ? change.details.map(parseChange) : []
   const recovery = recoveryOf(ticket, row.step)
+  const [busy, setBusy] = useState(false)
+  const [feedback, setFeedback] = useState(null)
+
+  async function restartRemote() {
+    if (busy || !engine) return
+    if (!window.confirm(`Restart "${row.name}" on "${machineName}"? This starts the stopped container and checks it for four seconds.`)) return
+    setBusy(true)
+    setFeedback(null)
+    try {
+      const response = await post('/api/remote/restart', {
+        machine, name: machineName, engine, id: row.id, container: row.name,
+      })
+      setFeedback({ kind: 'ok', text: response.message })
+    } catch (error) {
+      setFeedback({ kind: 'error', text: error.message })
+    } finally {
+      if (onChanged) await onChanged()
+      setBusy(false)
+    }
+  }
 
   return (
     <section className="section">
@@ -73,8 +101,26 @@ export default function ContainerDetail({ row, onBack }) {
               <Lamp tone={recovery.tone}>{recovery.label}</Lamp>
             </div>
             <p>{recovery.text}</p>
-            {ticket ? <QuickFix ticket={ticket} /> : null}
+            {isRemote && row.restartable && canRecover ? (
+              <div style={{ marginTop: 10 }}>
+                <button type="button" className="btn soft" disabled={busy || !engine} onClick={restartRemote}>
+                  {busy ? 'Verifying…' : 'Restart container'}
+                </button>
+              </div>
+            ) : null}
+            {feedback ? <div style={{ marginTop: 10 }}><Notice kind={feedback.kind}>{feedback.text}</Notice></div> : null}
+            {!isRemote && ticket ? <QuickFix ticket={ticket} /> : null}
             {ticket ? <a href={'#/reports/' + ticket.id} style={{ fontWeight: 600 }}>Open the full recovery report</a> : null}
+            {!row.archived ? (
+              <VersionRollback
+                container={row.name}
+                containerId={isRemote ? row.id : ''}
+                machine={machine}
+                machineName={machineName}
+                engine={engine}
+                onDone={onChanged}
+              />
+            ) : null}
           </div>
         </div>
       </div>

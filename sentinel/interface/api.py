@@ -228,6 +228,8 @@ class ApiServer:
             ("GET", r"/api/hosts", self.get_hosts),
             ("POST", r"/api/remote/(restart|monitor|automatic|stop)", self.remote_action),
             ("GET", r"/api/containers", self.get_containers),
+            ("GET", r"/api/containers/([^/]+)/versions", self.get_container_versions),
+            ("POST", r"/api/containers/([^/]+)/rollback", self.post_container_rollback),
             ("GET", r"/api/tickets", self.get_tickets),
             ("GET", r"/api/tickets/(\d+)", self.get_ticket),
             ("GET", r"/api/tickets/(\d+)/health-fix", self.get_health_fix),
@@ -276,7 +278,7 @@ class ApiServer:
             if route_method != method:
                 continue
             if "host" in query and (method != "GET" or not re.fullmatch(
-                    r"/api/(containers|tickets(?:/[0-9]+)?|actions|events)", path)):
+                    r"/api/(containers(?:/[^/]+/versions)?|tickets(?:/[0-9]+)?|actions|events)", path)):
                 raise ApiError(400, "Machine selection is available only for monitoring.")
             return function(query, body, *match.groups())
 
@@ -353,8 +355,9 @@ class ApiServer:
             session = self.sessions.get(machine["id"])
             if session is None or not session.worker.is_alive():
                 return {"mode": "off", "connection": "stopped", "can_recover": self.allow_remote_recovery,
-                        "ansible": ansible}
+                        "allow_recovery": self.allow_remote_recovery, "ansible": ansible}
             return {"can_recover": self.allow_remote_recovery and session.automatic,
+                    "allow_recovery": self.allow_remote_recovery,
                     "mode": "automatic" if session.automatic else "monitor",
                     "connection": "stopping" if session.stop.is_set() else session.status,
                     "ansible": ansible}
@@ -438,6 +441,107 @@ class ApiServer:
                          "error": "", "containers": rows}
         docker_ok, error, rows = self.watcher.list_containers()
         return 200, {"docker_ok": docker_ok, "error": error, "containers": rows}
+
+    def get_container_versions(self, query, body, name):
+        """GET /api/containers/<name>/versions[?host=ID]: recorded good image versions for rollback."""
+        from sentinel.recovery import versions
+
+        if not CONTAINER_NAME.fullmatch(name):
+            raise ApiError(400, "Invalid container name.")
+        machine = self.selected_host(query)
+        ansible = automation.ansible_available()
+        if machine:
+            from sentinel.remote import tunnel
+
+            mode = self.remote_mode(machine)
+            try:
+                with tunnel(machine, threading.Event()) as endpoint:
+                    with closing(docker.DockerClient(base_url=endpoint, timeout=10)) as client:
+                        engine = client.info().get("ID")
+                        data = versions.list_versions(client, name, host_id=machine["id"])
+            except docker.errors.NotFound:
+                raise ApiError(404, f"Container '{name}' was not found on {machine['name']}.")
+            except (OSError, docker.errors.DockerException, RequestException):
+                raise ApiError(503, "Offline. Check SSH and Docker access.")
+            data.update(engine=engine, ansible=ansible, can_rollback=mode["can_recover"] and ansible and not data["compose"])
+            return 200, data
+
+        try:
+            with closing(self.docker_factory()) as client:
+                data = versions.list_versions(client, name, host_id="local")
+        except docker.errors.NotFound:
+            raise ApiError(404, f"Container '{name}' was not found.")
+        except (OSError, docker.errors.DockerException, RequestException) as error:
+            raise ApiError(503, f"Could not reach Docker ({type(error).__name__}).")
+        data.update(ansible=ansible, can_rollback=ansible and not data["compose"])
+        return 200, data
+
+    def post_container_rollback(self, query, body, name):
+        """POST /api/containers/<name>/rollback: roll back to a recorded good image version."""
+        from sentinel.recovery import versions
+
+        if not CONTAINER_NAME.fullmatch(name):
+            raise ApiError(400, "Invalid container name.")
+        data = need_object(body)
+        if data.get("confirm") is not True:
+            raise ApiError(400, "Confirm the rollback first.")
+        image_id = data.get("image_id")
+        if not isinstance(image_id, str) or not image_id:
+            raise ApiError(400, "Choose a version to roll back to.")
+        test_first = data.get("test_first", True)
+        if not isinstance(test_first, bool):
+            raise ApiError(400, "'test_first' must be true or false.")
+        host_id = data.get("machine", "local")
+        if not isinstance(host_id, str) or not host_id:
+            raise ApiError(400, "Select a valid machine.")
+        if not automation.ansible_available():
+            raise ApiError(409, "Rollback needs Ansible (install ansible and community.docker).")
+
+        expected_container_id = data.get("id") or ""
+        if not isinstance(expected_container_id, str):
+            raise ApiError(400, "Invalid container ID.")
+
+        if host_id != "local":
+            from sentinel.remote import tunnel
+
+            machine = self.selected_host({"host": [host_id]})
+            if data.get("name") != machine["name"]:
+                raise ApiError(409, "Machine changed. Refresh the page.")
+            if not self.allow_remote_recovery:
+                raise ApiError(403, "Remote recovery is disabled by --no-recover.")
+            if not self.remote_mode(machine)["can_recover"]:
+                raise ApiError(409, "This machine is in monitor-only mode.")
+            engine = data.get("engine")
+            if not isinstance(engine, str) or not engine:
+                raise ApiError(400, "Refresh the machine before continuing.")
+            try:
+                with tunnel(machine, threading.Event()) as endpoint:
+                    with closing(docker.DockerClient(base_url=endpoint, timeout=30)) as client:
+                        ok, status, message = versions.rollback_to_version(
+                            client, host_id, name, image_id,
+                            expected_engine=engine, expected_container_id=expected_container_id,
+                            test_first=test_first, docker_host=endpoint,
+                        )
+            except (OSError, docker.errors.DockerException, RequestException):
+                detail = "SSH or Docker unavailable. Check the machine before retrying."
+                store.save_action(name, "rollback", "failed", detail=detail, host_id=host_id)
+                raise ApiError(503, detail)
+            if not ok:
+                raise ApiError(status, message)
+            return 200, {"message": f"{machine['name']} / {name}: {message}"}
+
+        try:
+            with closing(self.docker_factory()) as client:
+                ok, status, message = versions.rollback_to_version(
+                    client, "local", name, image_id,
+                    expected_container_id=expected_container_id,
+                    test_first=test_first,
+                )
+        except (OSError, docker.errors.DockerException, RequestException) as error:
+            raise ApiError(503, f"Could not reach Docker ({type(error).__name__}).")
+        if not ok:
+            raise ApiError(status, message)
+        return 200, {"message": message}
 
     # -- history -------------------------------------------------------------
 

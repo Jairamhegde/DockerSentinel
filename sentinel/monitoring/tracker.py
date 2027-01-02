@@ -114,7 +114,7 @@ def promote_candidates(client, *, host_id="local", keep_images=None):
         if is_running_well(state):
             store.mark_snapshot(container_id, "good", host_id=host_id)
             if keep_images:
-                keep_good_image(client, candidate["app_key"], container.attrs["Image"])
+                keep_good_image(client, candidate["app_key"], container.attrs["Image"], host_id=host_id)
         elif not state["Running"]:
             record_exit(container_id, state["ExitCode"], host_id=host_id)
 
@@ -122,23 +122,47 @@ def promote_candidates(client, *, host_id="local", keep_images=None):
 GOOD_IMAGE_REPOSITORY = "sentinel-good"
 
 
-def good_image_tag(app_key):
+def good_image_tag(app_key, image_id=""):
     """
-    "name:demo-app" -> "name-demo-app" (Docker tags allow only [A-Za-z0-9_.-]).
+    "name:demo-app" -> "name-demo-app" (or "name-demo-app-4c2723012659" when `image_id` is given).
+    Docker tags allow only [A-Za-z0-9_.-] and at most 128 characters.
     """
-    tag = re.sub(r"[^A-Za-z0-9_.-]", "-", app_key).strip(".-")[:128]
-    return tag or "app"
+    tag = re.sub(r"[^A-Za-z0-9_.-]", "-", app_key).strip(".-")[:128] or "app"
+    if not image_id:
+        return tag
+    short = image_id.split(":")[-1][:12]
+    suffix = "-" + short
+    return (tag[:128 - len(suffix)].strip(".-") or "app") + suffix
 
 
-def keep_good_image(client, app_key, image_id):
+def keep_good_image(client, app_key, image_id, *, host_id="local"):
     """
-    Tag the image of a good run as sentinel-good:<app> so it can still be rolled back to after the user rebuilds the
-    same tag (the containerd image store deletes the old untagged image at once). One copy per app is kept.
+    Tag each good image as sentinel-good:<app>-<short-id> so previous working versions stay available for rollback
+    even after the user rebuilds the same tag (Docker's containerd store otherwise deletes untagged images).
+    Keeps up to store.keep_good_versions() distinct good images per app per host and untags older Sentinel-only tags.
     """
     try:
-        client.images.get(image_id).tag(GOOD_IMAGE_REPOSITORY, good_image_tag(app_key))
+        client.images.get(image_id).tag(GOOD_IMAGE_REPOSITORY, good_image_tag(app_key, image_id))
     except Exception as error:
         print("[tracker] could not keep the good image of " + app_key + " (" + type(error).__name__ + ").")
+        return
+
+    try:
+        keep = store.keep_good_versions()
+        versions = store.list_good_snapshots(app_key, host_id=host_id, limit=200)
+        keep_ids = {item["image_id"] for item in versions[:keep]}
+        keep_ids.add(image_id)
+        for old in versions[keep:]:
+            old_id = old["image_id"]
+            if old_id in keep_ids:
+                continue
+            ref = GOOD_IMAGE_REPOSITORY + ":" + good_image_tag(app_key, old_id)
+            try:
+                client.images.remove(ref, force=False)
+            except Exception:
+                pass
+    except Exception:
+        pass
 
 
 def find_changes(evidence, *, host_id="local"):

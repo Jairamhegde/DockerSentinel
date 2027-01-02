@@ -33,6 +33,8 @@ MAX_EVENTS = 20000
 # automatically. Data is only removed when SENTINEL_RETENTION_DAYS is set on
 # purpose, or by hand with "sentinel db prune" / "sentinel db truncate".
 DEFAULT_RETENTION_DAYS = 0
+# How many distinct good image versions to keep per app per host for rollback.
+DEFAULT_KEEP_VERSIONS = 5
 
 # Schema migrations, applied in order. The database remembers how many were
 # applied in "PRAGMA user_version". NEVER edit an entry that was released:
@@ -391,10 +393,47 @@ def retention_days():
         return DEFAULT_RETENTION_DAYS
 
 
+def keep_good_versions():
+    text = os.environ.get("SENTINEL_KEEP_VERSIONS")
+    if text is None or text.strip() == "":
+        return DEFAULT_KEEP_VERSIONS
+    try:
+        value = int(text)
+    except ValueError:
+        return DEFAULT_KEEP_VERSIONS
+    return max(1, value)
+
+
+def protected_good_snapshot_ids(connection, keep=None):
+    """Row IDs of the newest good snapshot for each of the latest `keep` distinct image IDs per app per host."""
+    if keep is None:
+        keep = keep_good_versions()
+    protected = set()
+    seen_images = {}
+    rows = connection.execute(
+        "SELECT id, host_id, app_key, data FROM snapshots "
+        "WHERE status = 'good' ORDER BY taken_at DESC, id DESC"
+    ).fetchall()
+    for row in rows:
+        try:
+            image_id = (json.loads(row["data"]) or {}).get("image.id", "")
+        except Exception:
+            image_id = ""
+        key = (row["host_id"], row["app_key"])
+        images = seen_images.setdefault(key, set())
+        if image_id in images:
+            continue
+        if len(images) >= keep:
+            continue
+        images.add(image_id)
+        protected.add(row["id"])
+    return protected
+
+
 def prune(days=None, now=None):
     """
-    Delete data older than `days`: diagnoses, candidate / bad snapshots, and good snapshots except the newest good one
-    of each app (the rollback target). Returns {"diagnoses": n, "snapshots": n}; days <= 0 keeps everything.
+    Delete data older than `days`: diagnoses, candidate / bad snapshots, and old good snapshots except the newest
+    good snapshot for each of the latest keep_good_versions() distinct images of each app. Returns {"diagnoses": n, "snapshots": n}.
     """
     if days is None:
         days = retention_days()
@@ -412,22 +451,16 @@ def prune(days=None, now=None):
     connection.execute("DELETE FROM corrections WHERE at < ?", (cutoff,))
     connection.execute("DELETE FROM image_suggestions WHERE at < ?", (cutoff,))
     connection.execute("DELETE FROM events WHERE at < ?", (cutoff,))
-    snapshots = connection.execute(
-        """
-        DELETE FROM snapshots
-        WHERE taken_at < ?
-          AND NOT (
-              status = 'good'
-              AND NOT EXISTS (
-                  SELECT 1 FROM snapshots AS later
-                  WHERE later.host_id = snapshots.host_id AND later.app_key = snapshots.app_key AND later.status = 'good'
-                    AND (later.taken_at > snapshots.taken_at
-                         OR (later.taken_at = snapshots.taken_at AND later.id > snapshots.id))
-              )
-          )
-        """,
-        (cutoff,),
-    ).rowcount
+
+    protected = protected_good_snapshot_ids(connection)
+    if protected:
+        placeholders = ",".join("?" for _ in protected)
+        snapshots = connection.execute(
+            f"DELETE FROM snapshots WHERE taken_at < ? AND id NOT IN ({placeholders})",
+            (cutoff, *protected),
+        ).rowcount
+    else:
+        snapshots = connection.execute("DELETE FROM snapshots WHERE taken_at < ?", (cutoff,)).rowcount
     connection.commit()
 
     if diagnoses + snapshots > 0:
@@ -1001,3 +1034,46 @@ def last_good_snapshot(app_key, *, host_id="local"):
         "data": json.loads(row["data"]),
     }
     return snapshot
+
+
+def list_good_snapshots(app_key, *, host_id="local", limit=50):
+    """
+    Distinct good image versions of `app_key` on `host_id`, newest good run first.
+    Repeated good runs of the same `image.id` are collapsed into one entry with `runs` and `first_seen`.
+    """
+    connection = connect()
+    rows = connection.execute(
+        "SELECT taken_at, data FROM snapshots WHERE host_id = ? AND app_key = ? AND status = 'good' "
+        "ORDER BY taken_at DESC, id DESC",
+        (host_id, app_key),
+    ).fetchall()
+    connection.close()
+
+    versions = []
+    by_image = {}
+    for row in rows:
+        data = json.loads(row["data"])
+        image_id = data.get("image.id", "")
+        if not image_id:
+            continue
+        existing = by_image.get(image_id)
+        if existing is not None:
+            existing["runs"] += 1
+            if row["taken_at"] < existing["first_seen"]:
+                existing["first_seen"] = row["taken_at"]
+            continue
+        if len(versions) >= limit:
+            continue
+        entry = {
+            "image_id": image_id,
+            "image": data.get("image.name", ""),
+            "command": data.get("command", ""),
+            "entrypoint": data.get("entrypoint", ""),
+            "taken_at": row["taken_at"],
+            "first_seen": row["taken_at"],
+            "runs": 1,
+            "data": data,
+        }
+        by_image[image_id] = entry
+        versions.append(entry)
+    return versions
