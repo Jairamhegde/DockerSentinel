@@ -178,10 +178,12 @@ def fix_command_vars(attrs, image_config, command, entrypoint):
     return variables
 
 
-def run_playbook(action, variables):
+def run_playbook(action, variables, *, docker_host=None):
     """
     Run one recovery playbook. Returns (ok, output) where output is the
     last lines of Ansible's output, for the terminal and notifications.
+    When `docker_host` is supplied (for example an SSH-forwarded unix://
+    socket), Ansible talks exclusively to that Docker endpoint.
     """
     if not ansible_available():
         return False, "Ansible is not installed (ansible-playbook not found)."
@@ -204,6 +206,10 @@ def run_playbook(action, variables):
         environment["ANSIBLE_LOCALHOST_WARNING"] = "False"
         environment["ANSIBLE_INVENTORY_UNPARSED_WARNING"] = "False"
         environment["ANSIBLE_RETRY_FILES_ENABLED"] = "False"
+        if docker_host:
+            environment["DOCKER_HOST"] = docker_host
+            for key in ("DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH", "DOCKER_CONTEXT"):
+                environment.pop(key, None)
 
         try:
             result = subprocess.run(command, capture_output=True, text=True,

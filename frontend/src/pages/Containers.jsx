@@ -42,7 +42,7 @@ function RemoteContainers({ machine, machineName }) {
   async function act(operation, row) {
     if (busy || !machineName) return
     if (row && !window.confirm(`Restart "${row.name}" on "${machineName}"? This starts the stopped container and checks it for four seconds.`)) return
-    if (operation === 'automatic' && !window.confirm(`Enable automatic restart on "${machineName}" for this session? Every eligible crashed container can start once, including containers already on this machine.`)) return
+    if (operation === 'automatic' && !window.confirm(`Enable full auto-recovery on "${machineName}"? Sentinel will run Ansible playbooks over SSH for eligible failures (restart, raise memory, rollback, pull retry, command repair), monitor memory leaks, and send alerts.`)) return
     setBusy(row?.id || operation)
     setFeedback(null)
     try {
@@ -69,16 +69,17 @@ function RemoteContainers({ machine, machineName }) {
       <Card title={machineName || 'Machine unavailable'}>
         {active ? (
           <div className="page-head">
-            <span role="status">{result.data.mode === 'automatic' ? 'Automatic restart' : 'Monitor only'} · {result.error ? 'unknown' : result.data.connection}</span>
+            <span role="status">{result.data.mode === 'automatic' ? 'Auto-recovery ON' : 'Monitor only'} · {result.error ? 'unknown' : result.data.connection}</span>
             <button className="btn soft" type="button" disabled={!!busy || result.data.connection === 'stopping'} onClick={() => act('stop')}>Stop monitoring</button>
           </div>
         ) : (
           <div className="page-head">
             <button className="btn soft" type="button" disabled={disabled} onClick={() => act('monitor')}>Monitor only</button>
-            {data?.can_recover ? <button className="btn primary" type="button" disabled={disabled} onClick={() => act('automatic')}>Monitor + auto-restart</button> : null}
+            {data?.can_recover ? <button className="btn primary" type="button" disabled={disabled || data.ansible === false} onClick={() => act('automatic')}>Monitor + auto-recover</button> : null}
           </div>
         )}
-        <p className="muted">Monitoring continues while the GUI server runs. Automatic mode allows one restart per crashed container per session. Stop monitoring to change modes.</p>
+        {data?.can_recover && data.ansible === false ? <Notice kind="warning">Ansible is not installed on this computer, so remote auto-recovery is disabled. Manual restart still works.</Notice> : null}
+        <p className="muted">Monitoring continues while the GUI server runs. Auto-recovery runs Ansible playbooks through the SSH tunnel (restart, memory increase, rollback, pull retry, command repair), verifies for 30 s, watches memory leaks, and sends alerts. Stop monitoring to change modes.</p>
         <a href="#/reports">View tickets and recovery history</a>
       </Card>
       {feedback ? <Notice kind={feedback.kind}>{feedback.text}</Notice> : null}

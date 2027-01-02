@@ -348,13 +348,16 @@ class ApiServer:
         return machine["id"] if machine else "local"
 
     def remote_mode(self, machine):
+        ansible = automation.ansible_available()
         with self.session_lock:
             session = self.sessions.get(machine["id"])
             if session is None or not session.worker.is_alive():
-                return {"mode": "off", "connection": "stopped", "can_recover": self.allow_remote_recovery}
+                return {"mode": "off", "connection": "stopped", "can_recover": self.allow_remote_recovery,
+                        "ansible": ansible}
             return {"can_recover": self.allow_remote_recovery and session.automatic,
                     "mode": "automatic" if session.automatic else "monitor",
-                    "connection": "stopping" if session.stop.is_set() else session.status}
+                    "connection": "stopping" if session.stop.is_set() else session.status,
+                    "ansible": ansible}
 
     def remote_action(self, query, body, operation):
         from sentinel.remote import Session, tunnel
@@ -402,6 +405,8 @@ class ApiServer:
             current = self.sessions.get(host_id)
             if current and current.worker.is_alive():
                 raise ApiError(409, "Stop the current remote watcher before changing mode.")
+            if operation == "automatic" and not automation.ansible_available():
+                raise ApiError(409, "Remote auto-recovery needs Ansible (install ansible and community.docker).")
             session = Session(machine, engine, operation == "automatic")
             self.sessions[host_id] = session
             session.worker.start()

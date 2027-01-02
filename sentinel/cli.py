@@ -691,7 +691,9 @@ def main():
     hosts.register(commands)
     commands.add_parser("check", help="check all containers right now")
     watch_parser = commands.add_parser("watch", help="keep watching, recover containers and notify the owner")
-    watch_parser.add_argument("--host", action="append", help="repeat for multiple SSH machines (monitor only)")
+    watch_parser.add_argument("--host", action="append", help="repeat for multiple SSH machines (monitor only unless --recover)")
+    watch_parser.add_argument("--recover", action="store_true",
+                              help="with --host: enable full auto-recovery on registered SSH machines (needs Ansible)")
     watch_parser.add_argument("--no-recover", action="store_true",
                               help="only diagnose and notify, never change containers")
 
@@ -769,8 +771,10 @@ def main():
             run_notify_test()
         elif arguments.command == "watch":
             if arguments.host and arguments.host != ["local"]:
+                if arguments.recover and arguments.no_recover:
+                    raise SystemExit("Use either --recover or --no-recover, not both.")
                 from sentinel.remote import watch_many
-                watch_many(arguments.host, show_ticket)
+                watch_many(arguments.host, show_ticket, recover=arguments.recover)
             else:
                 run_watch(not arguments.no_recover)
         elif arguments.command == "db":

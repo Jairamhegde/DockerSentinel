@@ -80,10 +80,10 @@ def test_upgrade_local_history(host):
 
     store = hosts.store
     with closing(sqlite3.connect(store.get_db_path())) as db:
-        for migration in store.MIGRATIONS[:-1]:
+        for migration in store.MIGRATIONS[:-2]:
             for statement in migration:
                 db.execute(statement)
-        db.execute(f"PRAGMA user_version = {len(store.MIGRATIONS) - 1}")
+        db.execute(f"PRAGMA user_version = {len(store.MIGRATIONS) - 2}")
         db.execute("INSERT INTO diagnoses VALUES (12,'today','id','web','app','crash',1,0,'','now','[]','')")
         db.execute("INSERT INTO snapshots VALUES (1,'web','id','today','good','{}')")
         db.commit()
@@ -501,3 +501,136 @@ def test_remote_event_log_is_scoped(host):
     assert not server.get_events({}, {})[1]["events"]
     data = server.dispatch("GET", "/api/events", {"host": [machine]}, {})[1]
     assert [item["message"] for item in data["events"]] == ["office offline"]
+
+
+def test_corrections_and_image_suggestions_are_host_scoped(host):
+    store = hosts.store
+    host("add", "office", "server", "--user", "dev")
+    remote_id = hosts.resolve("office")
+    old = {"command": ["shh"], "entrypoint": None}
+    new = {"command": ["sh"], "entrypoint": None}
+    store.save_correction("web", "app:1", old, new, "local fix", host_id="local")
+    store.save_correction("web", "app:2", old, new, "remote fix", host_id=remote_id)
+    store.save_image_suggestion("web", "alpin:3", [{"image": "alpine:3"}], "local img", host_id="local")
+    store.save_image_suggestion("web", "ngin:1", [{"image": "nginx:1"}], "remote img", host_id=remote_id)
+    store.update_correction("web", host_id=remote_id, applied=1)
+    store.update_image_suggestion("web", host_id=remote_id, status="applied", chosen="nginx:1")
+
+    assert [row["reason"] for row in store.load_corrections(host_id="local")] == ["local fix"]
+    assert not store.load_corrections(host_id="local")[0]["applied"]
+    assert [row["reason"] for row in store.load_corrections(host_id=remote_id)] == ["remote fix"]
+    assert store.load_corrections(host_id=remote_id)[0]["applied"]
+    assert store.load_image_suggestions(host_id="local")[0]["status"] == "pending"
+    assert store.load_image_suggestions(host_id=remote_id)[0]["chosen"] == "nginx:1"
+
+
+def test_ansible_playbook_targets_tunnel_socket(monkeypatch):
+    from sentinel.recovery import automation
+
+    captured = {}
+
+    def fake_run(command, capture_output, text, timeout, env):
+        captured["env"] = env
+        return Mock(returncode=0, stdout="ok", stderr="")
+
+    monkeypatch.setenv("DOCKER_TLS_VERIFY", "1")
+    monkeypatch.setenv("DOCKER_CERT_PATH", "/wrong")
+    monkeypatch.setenv("DOCKER_CONTEXT", "desktop-linux")
+    monkeypatch.setattr(automation, "ansible_available", lambda: True)
+    monkeypatch.setattr(automation.subprocess, "run", fake_run)
+
+    ok, _ = automation.run_playbook("restart", {"container_name": "web", "container_image": "sha256:abc"},
+                                    docker_host="unix:///tmp/sentinel-test/docker.sock")
+    assert ok
+    assert captured["env"]["DOCKER_HOST"] == "unix:///tmp/sentinel-test/docker.sock"
+    for key in ("DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH", "DOCKER_CONTEXT"):
+        assert key not in captured["env"]
+
+
+def test_remote_recovery_manager_uses_tunnel_and_engine_guard(host, monkeypatch):
+    from sentinel.recovery import automation, engine
+
+    host("add", "demo1", "127.0.0.1", "--user", "demo", "--port", "2201")
+    host_id = hosts.resolve("demo1")
+    notifier = Mock()
+    printed = []
+    manager = engine.RecoveryManager(
+        notifier, printed.append, enabled=True,
+        host_id=host_id, host_name="demo1", expected_engine="engine-remote",
+    )
+    client = Mock()
+    client.info.return_value = {"ID": "engine-remote"}
+    container = client.containers.get.return_value
+    container.attrs = {
+        "Name": "/payment-api",
+        "Image": "sha256:img",
+        "Config": {"Image": "demo-app:1.0", "Cmd": ["sh"], "Entrypoint": None},
+        "HostConfig": {"Memory": 0, "RestartPolicy": {"Name": "no"}},
+        "State": {"Status": "exited", "Running": False, "ExitCode": 1, "OOMKilled": False},
+    }
+    manager.set_endpoint("unix:///tmp/sentinel-demo/docker.sock", client)
+    evidence = dict(
+        id="a" * 64, name="payment-api", image="demo-app:1.0", exit_code=1, oom_killed=False,
+        error="", restart_count=0, health="", status="exited", finished_at="now",
+        logs="db:5432 connect: connection refused", app_key="name:payment-api", snapshot=None, version="v1",
+    )
+    playbook = Mock(return_value=(True, "changed=1"))
+    monkeypatch.setattr(automation, "run_playbook", playbook)
+    monkeypatch.setattr(engine.tracker, "change_analysis", lambda ev, host_id="local": ([], None))
+    monkeypatch.setattr(engine.tracker, "version_match", lambda ev, host_id="local": None)
+
+    manager.handle("crashed", evidence, [{"cause": "refused", "fix": "retry"}])
+    playbook.assert_called_once()
+    assert playbook.call_args.kwargs == {"docker_host": "unix:///tmp/sentinel-demo/docker.sock"}
+    assert hosts.store.load_actions(host_id=host_id)[0]["result"] == "ok"
+    assert not hosts.store.load_actions(host_id="local")
+    assert notifier.notify.call_args.args[1].startswith("[demo1] ")
+
+    # Engine mismatch must refuse before any mutation.
+    client.info.return_value = {"ID": "wrong-engine"}
+    playbook.reset_mock()
+    manager.handle("crashed", {**evidence, "finished_at": "later"}, [])
+    playbook.assert_not_called()
+    assert hosts.store.load_actions(host_id=host_id)[0]["result"] == "gave_up"
+
+
+def test_remote_monitor_forwards_all_triggers_to_recovery_manager(host, monkeypatch):
+    from threading import Event
+    from sentinel import remote
+
+    host("add", "lab", "server", "--user", "dev")
+    machine = dict(name="lab", id=hosts.resolve("lab"))
+    client = Mock()
+    client.info.return_value = {"ID": "engine-lab"}
+    client.containers.list.return_value = []
+    stop = Event()
+    recovery = Mock(enabled=True, expected_engine="engine-lab")
+
+    def listen(cli, on_problem, on_start, on_exit, stop_event, on_ready):
+        on_ready()
+        on_problem("unhealthy", dict(id="u1", name="api", image="img", exit_code=0, oom_killed=False,
+                                     error="", restart_count=0, health="unhealthy", status="running",
+                                     finished_at="t1", logs="", app_key="api", snapshot={}))
+        on_problem("failed to start", dict(id="f1", name="bad", image="img", exit_code=127, oom_killed=False,
+                                           error="exec: shh", restart_count=0, health="", status="created",
+                                           finished_at="t2", logs="", app_key="bad", snapshot={}))
+        stop_event.set()
+
+    monkeypatch.setattr(remote.collector, "watch_events", listen)
+    monkeypatch.setattr(remote.memory, "watch_memory", lambda on_leak, stop_event, client=None: stop_event.wait(1))
+    remote.monitor(client, machine, Mock(), stop, endpoint="unix:///tmp/lab.sock", recovery=recovery)
+    assert [call.args[0] for call in recovery.on_failure.call_args_list] == ["unhealthy", "failed to start"]
+    recovery.set_endpoint.assert_any_call("unix:///tmp/lab.sock", client)
+    recovery.set_endpoint.assert_any_call(None, None)
+
+
+def test_remote_automatic_requires_ansible(stopped_machine, monkeypatch):
+    from sentinel.interface.api import ApiError
+    from sentinel.recovery import automation
+
+    server, target, client, container = stopped_machine
+    monkeypatch.setattr(automation, "ansible_available", lambda: False)
+    listing = server.get_containers({"host": [target["machine"]]}, {})[1]
+    assert listing["ansible"] is False
+    with pytest.raises(ApiError, match="Ansible"):
+        server.dispatch("POST", "/api/remote/automatic", {}, target)

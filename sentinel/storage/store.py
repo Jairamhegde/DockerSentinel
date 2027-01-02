@@ -232,6 +232,55 @@ MIGRATIONS = [
         "ALTER TABLE actions ADD COLUMN host_id TEXT NOT NULL DEFAULT 'local'",
         "ALTER TABLE events ADD COLUMN host_id TEXT NOT NULL DEFAULT 'local'",
     ],
+    # 10: scope corrections and image suggestions by host so same-named containers do not collide.
+    [
+        "ALTER TABLE corrections RENAME TO old_corrections",
+        """CREATE TABLE corrections (
+            id             INTEGER PRIMARY KEY AUTOINCREMENT,
+            at             TEXT NOT NULL,
+            container      TEXT NOT NULL,
+            image          TEXT NOT NULL,
+            old_command    TEXT NOT NULL,
+            new_command    TEXT NOT NULL,
+            reason         TEXT NOT NULL,
+            applied        INTEGER NOT NULL DEFAULT 0,
+            kept           TEXT NOT NULL DEFAULT '',
+            folder         TEXT NOT NULL DEFAULT '',
+            suggested      TEXT NOT NULL DEFAULT '',
+            host_id        TEXT NOT NULL DEFAULT 'local',
+            UNIQUE (host_id, container)
+        )""",
+        """INSERT INTO corrections
+            (id, at, container, image, old_command, new_command, reason, applied, kept, folder, suggested, host_id)
+            SELECT id, at, container, image, old_command, new_command, reason, applied, kept, folder, suggested, 'local'
+            FROM old_corrections""",
+        """UPDATE sqlite_sequence SET seq = MAX(seq, COALESCE(
+            (SELECT seq FROM sqlite_sequence WHERE name='old_corrections'), 0))
+            WHERE name='corrections'""",
+        "DROP TABLE old_corrections",
+        "ALTER TABLE image_suggestions RENAME TO old_image_suggestions",
+        """CREATE TABLE image_suggestions (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            at          TEXT NOT NULL,
+            container   TEXT NOT NULL,
+            wrong_image TEXT NOT NULL,
+            candidates  TEXT NOT NULL,
+            reason      TEXT NOT NULL,
+            status      TEXT NOT NULL DEFAULT 'pending',
+            chosen      TEXT NOT NULL DEFAULT '',
+            folder      TEXT NOT NULL DEFAULT '',
+            host_id     TEXT NOT NULL DEFAULT 'local',
+            UNIQUE (host_id, container)
+        )""",
+        """INSERT INTO image_suggestions
+            (id, at, container, wrong_image, candidates, reason, status, chosen, folder, host_id)
+            SELECT id, at, container, wrong_image, candidates, reason, status, chosen, folder, 'local'
+            FROM old_image_suggestions""",
+        """UPDATE sqlite_sequence SET seq = MAX(seq, COALESCE(
+            (SELECT seq FROM sqlite_sequence WHERE name='old_image_suggestions'), 0))
+            WHERE name='image_suggestions'""",
+        "DROP TABLE old_image_suggestions",
+    ],
 ]
 
 
@@ -623,9 +672,9 @@ def load_actions(limit=100, *, host_id="local"):
     return [dict(row) for row in rows]
 
 
-def save_correction(container, image, old, new, reason, suggested_folder=""):
+def save_correction(container, image, old, new, reason, suggested_folder="", *, host_id="local"):
     """
-    Remember a corrected start command (one per container, the newest wins).
+    Remember a corrected start command (one per container per host, the newest wins).
     old / new are {"command": [...] or None, "entrypoint": [...] or None}.
     The source folder the user chose for this container is kept. A command holding a secret is not saved.
     """
@@ -633,32 +682,34 @@ def save_correction(container, image, old, new, reason, suggested_folder=""):
         return
     connection = connect()
     connection.execute(
-        "INSERT INTO corrections (at, container, image, old_command, new_command, reason, suggested) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (container) DO UPDATE SET at = excluded.at, "
+        "INSERT INTO corrections (at, container, image, old_command, new_command, reason, suggested, host_id) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (host_id, container) DO UPDATE SET at = excluded.at, "
         "image = excluded.image, old_command = excluded.old_command, new_command = excluded.new_command, "
         "reason = excluded.reason, suggested = excluded.suggested, applied = 0, kept = ''",
         (datetime.now().isoformat(timespec="seconds"), container, image, json.dumps(old), json.dumps(new),
-         reason[:1000], suggested_folder),
+         reason[:1000], suggested_folder, host_id),
     )
     connection.commit()
     connection.close()
 
 
-def update_correction(container, **values):
-    """Change applied / kept / folder of one container's correction."""
+def update_correction(container, *, host_id="local", **values):
+    """Change applied / kept / folder of one container's correction on `host_id`."""
     allowed = [key for key in ("applied", "kept", "folder") if key in values]
     connection = connect()
     for key in allowed:
-        connection.execute("UPDATE corrections SET " + key + " = ? WHERE container = ?", (values[key], container))
+        connection.execute("UPDATE corrections SET " + key + " = ? WHERE host_id = ? AND container = ?",
+                           (values[key], host_id, container))
     connection.commit()
     connection.close()
 
 
-def load_corrections(correction_id=None):
-    """Every correction, newest first (or only the one with this id)."""
+def load_corrections(correction_id=None, *, host_id="local"):
+    """Every correction for `host_id`, newest first (or only the one with this id)."""
     connection = connect()
     if correction_id is None:
-        rows = connection.execute("SELECT * FROM corrections ORDER BY at DESC, id DESC").fetchall()
+        rows = connection.execute("SELECT * FROM corrections WHERE host_id = ? ORDER BY at DESC, id DESC",
+                                  (host_id,)).fetchall()
     else:
         rows = connection.execute("SELECT * FROM corrections WHERE id = ?", (correction_id,)).fetchall()
     connection.close()
@@ -673,41 +724,42 @@ def load_corrections(correction_id=None):
     return result
 
 
-def save_image_suggestion(container, wrong_image, candidates, reason, folder=""):
+def save_image_suggestion(container, wrong_image, candidates, reason, folder="", *, host_id="local"):
     """
     Remember the images found near a name that could not be pulled (one per
-    container, the newest wins). `candidates` holds names, scores and test
+    container per host, the newest wins). `candidates` holds names, scores and test
     results only, never environment values. A folder the user already chose is kept.
     """
     connection = connect()
     connection.execute(
-        "INSERT INTO image_suggestions (at, container, wrong_image, candidates, reason, folder) "
-        "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (container) DO UPDATE SET at = excluded.at, "
+        "INSERT INTO image_suggestions (at, container, wrong_image, candidates, reason, folder, host_id) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (host_id, container) DO UPDATE SET at = excluded.at, "
         "wrong_image = excluded.wrong_image, candidates = excluded.candidates, reason = excluded.reason, "
         "status = 'pending', chosen = ''",
         (datetime.now().isoformat(timespec="seconds"), container, wrong_image, json.dumps(candidates),
-         reason[:1000], folder),
+         reason[:1000], folder, host_id),
     )
     connection.commit()
     connection.close()
 
 
-def update_image_suggestion(container, **values):
-    """Change status / chosen / folder of one container's image suggestion."""
+def update_image_suggestion(container, *, host_id="local", **values):
+    """Change status / chosen / folder of one container's image suggestion on `host_id`."""
     allowed = [key for key in ("status", "chosen", "folder") if key in values]
     connection = connect()
     for key in allowed:
-        connection.execute("UPDATE image_suggestions SET " + key + " = ? WHERE container = ?",
-                           (values[key], container))
+        connection.execute("UPDATE image_suggestions SET " + key + " = ? WHERE host_id = ? AND container = ?",
+                           (values[key], host_id, container))
     connection.commit()
     connection.close()
 
 
-def load_image_suggestions(suggestion_id=None):
-    """Every image suggestion, newest first (or only the one with this id)."""
+def load_image_suggestions(suggestion_id=None, *, host_id="local"):
+    """Every image suggestion for `host_id`, newest first (or only the one with this id)."""
     connection = connect()
     if suggestion_id is None:
-        rows = connection.execute("SELECT * FROM image_suggestions ORDER BY at DESC, id DESC").fetchall()
+        rows = connection.execute("SELECT * FROM image_suggestions WHERE host_id = ? ORDER BY at DESC, id DESC",
+                                  (host_id,)).fetchall()
     else:
         rows = connection.execute("SELECT * FROM image_suggestions WHERE id = ?", (suggestion_id,)).fetchall()
     connection.close()

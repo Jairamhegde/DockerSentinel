@@ -85,12 +85,15 @@ def is_running_well(state):
     return True
 
 
-def promote_candidates(client, *, host_id="local"):
+def promote_candidates(client, *, host_id="local", keep_images=None):
     """
     Called every few seconds: candidates that have been running well for
-    GOOD_AFTER_SECONDS become "good".
+    GOOD_AFTER_SECONDS become "good". Tagging good images stays off for
+    read-only remote monitoring unless keep_images=True.
     """
     now = datetime.now()
+    if keep_images is None:
+        keep_images = host_id == "local"
 
     for candidate in store.list_candidates(host_id=host_id):
         started = datetime.fromisoformat(candidate["taken_at"])
@@ -110,7 +113,7 @@ def promote_candidates(client, *, host_id="local"):
 
         if is_running_well(state):
             store.mark_snapshot(container_id, "good", host_id=host_id)
-            if host_id == "local":
+            if keep_images:
                 keep_good_image(client, candidate["app_key"], container.attrs["Image"])
         elif not state["Running"]:
             record_exit(container_id, state["ExitCode"], host_id=host_id)
@@ -173,13 +176,13 @@ def load_runs(evidence, *, host_id="local"):
     return good, redact_snapshot(data)
 
 
-def change_analysis(evidence):
+def change_analysis(evidence, *, host_id="local"):
     """
     For the recovery decision: the ranked changes since the last good run
     (rebuild noise removed) and the image ID of that good run.
     Returns ([], None) when there is no good run to compare with.
     """
-    good, data = load_runs(evidence)
+    good, data = load_runs(evidence, host_id=host_id)
     if good is None:
         return [], None
 
@@ -189,11 +192,11 @@ def change_analysis(evidence):
     return ranked, good["data"].get("image.id")
 
 
-def version_match(evidence):
+def version_match(evidence, *, host_id="local"):
     """How alike the failing version and the last good one are (0 to 100), or None."""
     if "app_key" not in evidence:
         return None
-    good, data = load_runs(evidence)
+    good, data = load_runs(evidence, host_id=host_id)
     return None if good is None else changes.similarity(good["data"], data)
 
 

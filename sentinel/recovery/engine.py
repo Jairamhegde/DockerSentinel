@@ -340,9 +340,9 @@ def decide(trigger, evidence, differences, container, good_image_id, tried, depe
     return plan("restart", reason)
 
 
-def worked_since(evidence, moment):
+def worked_since(evidence, moment, *, host_id="local"):
     """True when a run of this app that started after `moment` worked."""
-    good, _ = tracker.load_runs(evidence)
+    good, _ = tracker.load_runs(evidence, host_id=host_id)
     return good is not None and datetime.fromisoformat(good["taken_at"]) > moment
 
 
@@ -368,10 +368,19 @@ class RecoveryManager:
     Receives every diagnosed failure, decides, runs Ansible, notifies.
     """
 
-    def __init__(self, notifier, printer, enabled=True):
+    def __init__(self, notifier, printer, enabled=True, *, host_id="local", host_name=None,
+                 expected_engine=None, docker_host=None, docker_factory=None):
         self.notifier = notifier
         self.printer = printer
         self.enabled = enabled
+        self.host_id = host_id
+        self.host_name = host_name or ""
+        self.expected_engine = expected_engine or ""
+        self.docker_host = docker_host
+        self.docker_factory = docker_factory
+        self.active_host = docker_host
+        self.active_client = None
+        self.endpoint_lock = threading.Lock()
         self.incidents = {}
         self.crash_times = {}      # (name, version) -> times it failed (within CRASH_PERIOD)
         self.lock = threading.Lock()
@@ -379,7 +388,28 @@ class RecoveryManager:
         self.client = None
         self.stop_event = threading.Event()     # set by stop(): the worker thread ends
 
+    def set_endpoint(self, docker_host, client):
+        """Attach or clear the active Docker endpoint (used by SSH watchers on reconnect)."""
+        with self.endpoint_lock:
+            self.active_host = docker_host
+            self.active_client = client
+            self.docker_host = docker_host
+            self.client = client
+
+    def target_matches(self, client):
+        """Verify that a remote Docker client still points to the expected Engine ID."""
+        if not self.expected_engine:
+            return self.host_id == "local"
+        if client is None:
+            return False
+        try:
+            return client.info().get("ID") == self.expected_engine
+        except Exception:
+            return False
+
     def notify(self, container, kind, title, lines):
+        if self.host_name:
+            title = "[" + self.host_name + "] " + title
         self.notifier.notify(kind, title, lines, container=container)
 
     def record(self, container, action, result, attempt=0, detail=""):
@@ -389,7 +419,7 @@ class RecoveryManager:
         errors are only printed.
         """
         try:
-            store.save_action(container, action, result, attempt, detail)
+            store.save_action(container, action, result, attempt, detail, host_id=self.host_id)
         except Exception as error:
             self.printer("[recovery] could not save the action history: " + str(error))
 
@@ -416,6 +446,8 @@ class RecoveryManager:
         """
         Called every few seconds: confirm recoveries.
         """
+        if not self.target_matches(client):
+            return
         with self.lock:
             waiting = [incident for incident in self.incidents.values() if incident.waiting]
 
@@ -439,12 +471,30 @@ class RecoveryManager:
     def work(self):
         import docker
 
-        self.client = docker.from_env()
+        if self.host_id == "local":
+            self.client = self.docker_factory() if self.docker_factory else docker.from_env()
         while not self.stop_event.is_set():
+            if self.host_id != "local":
+                with self.endpoint_lock:
+                    docker_host, client = self.active_host, self.active_client
+                if not docker_host or client is None:
+                    self.stop_event.wait(0.5)
+                    continue
+                self.docker_host = docker_host
+                self.client = client
             try:
                 trigger, evidence, findings = self.jobs.get(timeout=1)
             except queue.Empty:
                 continue        # nothing to do: look at stop_event again
+            if self.host_id != "local":
+                with self.endpoint_lock:
+                    docker_host, client = self.active_host, self.active_client
+                if not docker_host or client is None:
+                    self.jobs.put((trigger, evidence, findings))
+                    self.stop_event.wait(0.5)
+                    continue
+                self.docker_host = docker_host
+                self.client = client
             try:
                 self.handle(trigger, evidence, findings)
             except Exception as error:  # never let one failure stop recovery
@@ -470,7 +520,7 @@ class RecoveryManager:
         incident = self.get_incident(name, now)
         # A new image or command, or a good run since giving up: a new problem, not the one already handled.
         changed = version != "" and incident.version not in (None, "", version)
-        if changed or incident.gave_up_at is not None and worked_since(evidence, incident.gave_up_at):
+        if changed or incident.gave_up_at is not None and worked_since(evidence, incident.gave_up_at, host_id=self.host_id):
             with self.lock:
                 incident = self.incidents[name] = Incident(name)
         incident.version = version
@@ -506,12 +556,18 @@ class RecoveryManager:
                          "(was it started with --rm?).", cause_lines, findings)
             return
 
-        differences, good_image_id = tracker.change_analysis(evidence)
+        docker_host = self.docker_host
+        if self.host_id != "local" and (not docker_host or not self.target_matches(self.client)):
+            self.give_up(incident, trigger, "Docker Engine identity changed or SSH tunnel unavailable.",
+                         cause_lines, findings)
+            return
+
+        differences, good_image_id = tracker.change_analysis(evidence, host_id=self.host_id)
         if good_image_id is not None and not self.image_exists(good_image_id):
             good_image_id = None
 
         dependency = self.dependency_cause(container["attrs"])
-        match = tracker.version_match(evidence)
+        match = tracker.version_match(evidence, host_id=self.host_id)
         report_only = (dependency or rules.find_env_problem(rules.get_text(evidence)) is not None
                        or match is not None and match <= ROLLBACK_MATCH and good_image_id != container["info"]["image_id"]
                        and image_was_rebuilt(differences))
@@ -580,7 +636,10 @@ class RecoveryManager:
             incident.kept = kept["name"] if kept else None
 
         self.printer("[recovery] running Ansible playbook '" + automation.PLAYBOOKS[action] + "' for " + name + " ...")
-        ok, output = automation.run_playbook(action, variables)
+        if self.host_id != "local":
+            ok, output = automation.run_playbook(action, variables, docker_host=docker_host)
+        else:
+            ok, output = automation.run_playbook(action, variables)
 
         if not ok and kept is not None:
             self.printer("[recovery] " + action + " failed; " + archive.restore(self.client, kept))
@@ -598,7 +657,7 @@ class RecoveryManager:
 
         if ok and action == "fix_command":
             try:
-                store.update_correction(name, applied=1, kept=incident.kept or "")
+                store.update_correction(name, host_id=self.host_id, applied=1, kept=incident.kept or "")
             except Exception as error:
                 self.printer("[recovery] could not save the correction: " + str(error))
 
@@ -631,7 +690,7 @@ class RecoveryManager:
         if not repairs.command_is_broken(config, evidence):
             return None
 
-        good, _ = tracker.load_runs(evidence)
+        good, _ = tracker.load_runs(evidence, host_id=self.host_id)
         proposals = repairs.command_repairs(
             config, good["data"] if good else None, evidence,
             lambda directory: collector.list_files(self.client, evidence["id"], directory))
@@ -722,7 +781,7 @@ class RecoveryManager:
         reason = "The image " + image + " cannot be pulled. Sentinel found these close images; you choose."
         if self.enabled:
             try:
-                store.save_image_suggestion(name, image, found["candidates"], reason)
+                store.save_image_suggestion(name, image, found["candidates"], reason, host_id=self.host_id)
             except Exception as error:
                 self.printer("[recovery] could not save the image suggestion: " + str(error))
 
@@ -743,7 +802,7 @@ class RecoveryManager:
         new = {"command": repair["command"], "entrypoint": repair["entrypoint"]}
         folder = (config.get("Labels") or {}).get("com.docker.compose.project.working_dir", "")
         try:
-            store.save_correction(name, config.get("Image", ""), old, new, repair["reason"], folder)
+            store.save_correction(name, config.get("Image", ""), old, new, repair["reason"], folder, host_id=self.host_id)
         except Exception as error:
             self.printer("[recovery] could not save the correction: " + str(error))
 

@@ -134,15 +134,16 @@ class LeakWatcher:
                 del self.samples[container_id]
 
 
-def watch_memory(on_leak, stop=None):
+def watch_memory(on_leak, stop=None, *, client=None):
     """
-    Runs in its own thread, with its own Docker connection, until `stop`
-    (a threading.Event) is set - or forever when it is None.
+    Runs in its own thread, with its own Docker connection (unless `client` is
+    supplied), until `stop` (a threading.Event) is set - or forever when it is None.
     on_leak(container, description) is called for every new warning.
     """
     import docker
 
-    client = docker.from_env()
+    if client is None:
+        client = docker.from_env()
     watcher = LeakWatcher()
 
     while stop is None or not stop.is_set():
