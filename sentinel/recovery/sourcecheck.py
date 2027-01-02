@@ -39,6 +39,9 @@ VALUE_OPTIONS = {
 def looks_like_missing_image(text):
     """True when the output of a failed build says an image could not be found or pulled."""
     lowered = (text or "").lower()
+    # Docker's containerd image store words it as "failed to resolve reference "x": x: not found".
+    if re.search(r"failed to resolve reference .*: not found", lowered):
+        return True
     return any(word in lowered for word in MISSING_IMAGE_WORDS)
 
 

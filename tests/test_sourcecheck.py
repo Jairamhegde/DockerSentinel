@@ -146,6 +146,10 @@ class BuildOutputTests(unittest.TestCase):
     def test_the_real_error_of_a_wrong_from_line_is_recognised(self):
         self.assertTrue(sourcecheck.looks_like_missing_image(BUILD_ERROR))
         self.assertTrue(sourcecheck.looks_like_missing_image("manifest for nginx:9.9 not found: manifest unknown"))
+        self.assertTrue(sourcecheck.looks_like_missing_image(
+            'failed to resolve reference "docker.io/library/nginx:alpin": docker.io/library/nginx:alpin: not found'))
+        self.assertFalse(sourcecheck.looks_like_missing_image(
+            'failed to resolve reference "docker.io/library/nginx:alpine": dial tcp: i/o timeout'))
 
     def test_other_build_errors_are_not(self):
         self.assertFalse(sourcecheck.looks_like_missing_image("npm ERR! code ELIFECYCLE\nexit code: 1"))

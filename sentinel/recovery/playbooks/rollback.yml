@@ -1,6 +1,3 @@
-# DockerSentinel recovery: re-create the container from the last good image with the same name, env, ports, volumes and limits.
-# Settings that came from the NEW image (CMD, ENV, WORKDIR ...) are left out on purpose, so the old image's own settings apply.
-# Variables: container_name, image; optional: command, entrypoint, env, ports, volumes, working_dir, user, restart_policy, memory, network_mode, labels.
 - name: "DockerSentinel - roll back to last good image"
   hosts: localhost
   connection: local

@@ -1,0 +1,1332 @@
+[
+ {
+  "trial": 1,
+  "idle_cpu_percent": 0.1666666666666667,
+  "rss_mb": 38.40234375,
+  "scenarios": {
+   "restart": {
+    "checks": [
+     [
+      "failure alert sent",
+      true
+     ],
+     [
+      "Ansible restart.yml ran",
+      true
+     ],
+     [
+      "recovered alert sent",
+      true
+     ],
+     [
+      "container is running again",
+      true
+     ]
+    ],
+    "passed": true,
+    "seconds": 33.20659136772156,
+    "to_alert": 0.2926442623138428,
+    "to_recovered": 32.74603581428528,
+    "to_give_up": null
+   },
+   "rollback": {
+    "checks": [
+     [
+      "good run of v1 saved",
+      true
+     ],
+     [
+      "failure alert sent",
+      true
+     ],
+     [
+      "Ansible rollback.yml ran",
+      true
+     ],
+     [
+      "recovered alert sent",
+      true
+     ],
+     [
+      "container runs the v1 image again",
+      true
+     ]
+    ],
+    "passed": true,
+    "seconds": 69.8367908000946,
+    "to_alert": 0.1840522289276123,
+    "to_recovered": 33.79711103439331,
+    "to_give_up": null
+   },
+   "memory": {
+    "checks": [
+     [
+      "out-of-memory alert sent",
+      true
+     ],
+     [
+      "Ansible raise_memory.yml ran",
+      true
+     ],
+     [
+      "recovered alert sent",
+      true
+     ],
+     [
+      "memory limit is now 48 MB (was 32 MB)",
+      true
+     ]
+    ],
+    "passed": true,
+    "seconds": 35.1126708984375,
+    "to_alert": 1.1663732528686523,
+    "to_recovered": 34.63936996459961,
+    "to_give_up": null
+   },
+   "fails-again": {
+    "checks": [
+     [
+      "failure alert sent",
+      true
+     ],
+     [
+      "'failed again after recovery' alert sent",
+      true
+     ],
+     [
+      "'cannot be recovered' alert sent",
+      true
+     ]
+    ],
+    "passed": true,
+    "seconds": 2.6132709980010986,
+    "to_alert": 0.21139097213745117,
+    "to_recovered": 2.5440762042999268,
+    "to_give_up": 2.5440762042999268
+   },
+   "needs-human": {
+    "checks": [
+     [
+      "'cannot be recovered' alert sent",
+      true
+     ]
+    ],
+    "passed": true,
+    "seconds": 2.094574213027954,
+    "to_alert": 1.8481760025024414,
+    "to_recovered": 1.8481760025024414,
+    "to_give_up": 1.8481760025024414
+   },
+   "memory-leak": {
+    "checks": [
+     [
+      "memory leak alert sent",
+      true
+     ]
+    ],
+    "passed": true,
+    "seconds": 23.61647367477417,
+    "to_alert": 23.133809089660645,
+    "to_recovered": null,
+    "to_give_up": null
+   }
+  }
+ },
+ {
+  "trial": 2,
+  "idle_cpu_percent": 0.1,
+  "rss_mb": 38.265625,
+  "scenarios": {
+   "restart": {
+    "checks": [
+     [
+      "failure alert sent",
+      true
+     ],
+     [
+      "Ansible restart.yml ran",
+      true
+     ],
+     [
+      "recovered alert sent",
+      true
+     ],
+     [
+      "container is running again",
+      true
+     ]
+    ],
+    "passed": true,
+    "seconds": 33.11969876289368,
+    "to_alert": 0.18795466423034668,
+    "to_recovered": 32.658358097076416,
+    "to_give_up": null
+   },
+   "rollback": {
+    "checks": [
+     [
+      "good run of v1 saved",
+      true
+     ],
+     [
+      "failure alert sent",
+      true
+     ],
+     [
+      "Ansible rollback.yml ran",
+      true
+     ],
+     [
+      "recovered alert sent",
+      true
+     ],
+     [
+      "container runs the v1 image again",
+      true
+     ]
+    ],
+    "passed": true,
+    "seconds": 69.95757365226746,
+    "to_alert": 0.18721246719360352,
+    "to_recovered": 33.67292928695679,
+    "to_give_up": null
+   },
+   "memory": {
+    "checks": [
+     [
+      "out-of-memory alert sent",
+      true
+     ],
+     [
+      "Ansible raise_memory.yml ran",
+      true
+     ],
+     [
+      "recovered alert sent",
+      true
+     ],
+     [
+      "memory limit is now 48 MB (was 32 MB)",
+      true
+     ]
+    ],
+    "passed": true,
+    "seconds": 34.61777424812317,
+    "to_alert": 1.1668963432312012,
+    "to_recovered": 34.505701303482056,
+    "to_give_up": null
+   },
+   "fails-again": {
+    "checks": [
+     [
+      "failure alert sent",
+      true
+     ],
+     [
+      "'failed again after recovery' alert sent",
+      true
+     ],
+     [
+      "'cannot be recovered' alert sent",
+      true
+     ]
+    ],
+    "passed": true,
+    "seconds": 2.6011931896209717,
+    "to_alert": 0.20638298988342285,
+    "to_recovered": 2.5218300819396973,
+    "to_give_up": 2.5218300819396973
+   },
+   "needs-human": {
+    "checks": [
+     [
+      "'cannot be recovered' alert sent",
+      true
+     ]
+    ],
+    "passed": true,
+    "seconds": 2.6004068851470947,
+    "to_alert": 2.211907148361206,
+    "to_recovered": 2.211907148361206,
+    "to_give_up": 2.211907148361206
+   },
+   "memory-leak": {
+    "checks": [
+     [
+      "memory leak alert sent",
+      true
+     ]
+    ],
+    "passed": true,
+    "seconds": 23.11396551132202,
+    "to_alert": 22.980945587158203,
+    "to_recovered": null,
+    "to_give_up": null
+   }
+  }
+ },
+ {
+  "trial": 3,
+  "idle_cpu_percent": 0.1,
+  "rss_mb": 38.3828125,
+  "scenarios": {
+   "restart": {
+    "checks": [
+     [
+      "failure alert sent",
+      true
+     ],
+     [
+      "Ansible restart.yml ran",
+      true
+     ],
+     [
+      "recovered alert sent",
+      true
+     ],
+     [
+      "container is running again",
+      true
+     ]
+    ],
+    "passed": true,
+    "seconds": 33.12424659729004,
+    "to_alert": 0.20661020278930664,
+    "to_recovered": 32.67263698577881,
+    "to_give_up": null
+   },
+   "rollback": {
+    "checks": [
+     [
+      "good run of v1 saved",
+      true
+     ],
+     [
+      "failure alert sent",
+      true
+     ],
+     [
+      "Ansible rollback.yml ran",
+      true
+     ],
+     [
+      "recovered alert sent",
+      true
+     ],
+     [
+      "container runs the v1 image again",
+      true
+     ]
+    ],
+    "passed": true,
+    "seconds": 69.80683660507202,
+    "to_alert": 0.1932966709136963,
+    "to_recovered": 33.822425365448,
+    "to_give_up": null
+   },
+   "memory": {
+    "checks": [
+     [
+      "out-of-memory alert sent",
+      true
+     ],
+     [
+      "Ansible raise_memory.yml ran",
+      true
+     ],
+     [
+      "recovered alert sent",
+      true
+     ],
+     [
+      "memory limit is now 48 MB (was 32 MB)",
+      true
+     ]
+    ],
+    "passed": true,
+    "seconds": 35.117419719696045,
+    "to_alert": 1.1682608127593994,
+    "to_recovered": 34.65202450752258,
+    "to_give_up": null
+   },
+   "fails-again": {
+    "checks": [
+     [
+      "failure alert sent",
+      true
+     ],
+     [
+      "'failed again after recovery' alert sent",
+      true
+     ],
+     [
+      "'cannot be recovered' alert sent",
+      true
+     ]
+    ],
+    "passed": true,
+    "seconds": 2.605074882507324,
+    "to_alert": 0.20691800117492676,
+    "to_recovered": 2.4403157234191895,
+    "to_give_up": 2.4403157234191895
+   },
+   "needs-human": {
+    "checks": [
+     [
+      "'cannot be recovered' alert sent",
+      true
+     ]
+    ],
+    "passed": true,
+    "seconds": 2.0934524536132812,
+    "to_alert": 1.8642184734344482,
+    "to_recovered": 1.8642184734344482,
+    "to_give_up": 1.8642184734344482
+   },
+   "memory-leak": {
+    "checks": [
+     [
+      "memory leak alert sent",
+      true
+     ]
+    ],
+    "passed": true,
+    "seconds": 23.62356925010681,
+    "to_alert": 23.149940967559814,
+    "to_recovered": null,
+    "to_give_up": null
+   }
+  }
+ },
+ {
+  "trial": 4,
+  "idle_cpu_percent": 0.06666666666666664,
+  "rss_mb": 38.38671875,
+  "scenarios": {
+   "restart": {
+    "checks": [
+     [
+      "failure alert sent",
+      true
+     ],
+     [
+      "Ansible restart.yml ran",
+      true
+     ],
+     [
+      "recovered alert sent",
+      true
+     ],
+     [
+      "container is running again",
+      true
+     ]
+    ],
+    "passed": true,
+    "seconds": 33.118980407714844,
+    "to_alert": 0.20659136772155762,
+    "to_recovered": 32.65746259689331,
+    "to_give_up": null
+   },
+   "rollback": {
+    "checks": [
+     [
+      "good run of v1 saved",
+      true
+     ],
+     [
+      "failure alert sent",
+      true
+     ],
+     [
+      "Ansible rollback.yml ran",
+      true
+     ],
+     [
+      "recovered alert sent",
+      true
+     ],
+     [
+      "container runs the v1 image again",
+      true
+     ]
+    ],
+    "passed": true,
+    "seconds": 64.82320737838745,
+    "to_alert": 0.19726252555847168,
+    "to_recovered": 33.80741786956787,
+    "to_give_up": null
+   },
+   "memory": {
+    "checks": [
+     [
+      "out-of-memory alert sent",
+      true
+     ],
+     [
+      "Ansible raise_memory.yml ran",
+      true
+     ],
+     [
+      "recovered alert sent",
+      true
+     ],
+     [
+      "memory limit is now 48 MB (was 32 MB)",
+      true
+     ]
+    ],
+    "passed": true,
+    "seconds": 35.118441104888916,
+    "to_alert": 1.1676950454711914,
+    "to_recovered": 34.642054080963135,
+    "to_give_up": null
+   },
+   "fails-again": {
+    "checks": [
+     [
+      "failure alert sent",
+      true
+     ],
+     [
+      "'failed again after recovery' alert sent",
+      true
+     ],
+     [
+      "'cannot be recovered' alert sent",
+      true
+     ]
+    ],
+    "passed": true,
+    "seconds": 2.6038103103637695,
+    "to_alert": 0.20556402206420898,
+    "to_recovered": 2.397996187210083,
+    "to_give_up": 2.397996187210083
+   },
+   "needs-human": {
+    "checks": [
+     [
+      "'cannot be recovered' alert sent",
+      true
+     ]
+    ],
+    "passed": true,
+    "seconds": 2.0945396423339844,
+    "to_alert": 1.8395156860351562,
+    "to_recovered": 1.8395156860351562,
+    "to_give_up": 1.8395156860351562
+   },
+   "memory-leak": {
+    "checks": [
+     [
+      "memory leak alert sent",
+      true
+     ]
+    ],
+    "passed": true,
+    "seconds": 22.604085206985474,
+    "to_alert": 22.141774892807007,
+    "to_recovered": null,
+    "to_give_up": null
+   }
+  }
+ },
+ {
+  "trial": 5,
+  "idle_cpu_percent": 0.06666666666666664,
+  "rss_mb": 38.44140625,
+  "scenarios": {
+   "restart": {
+    "checks": [
+     [
+      "failure alert sent",
+      true
+     ],
+     [
+      "Ansible restart.yml ran",
+      true
+     ],
+     [
+      "recovered alert sent",
+      true
+     ],
+     [
+      "container is running again",
+      true
+     ]
+    ],
+    "passed": true,
+    "seconds": 33.11885333061218,
+    "to_alert": 0.19820189476013184,
+    "to_recovered": 32.65644860267639,
+    "to_give_up": null
+   },
+   "rollback": {
+    "checks": [
+     [
+      "good run of v1 saved",
+      true
+     ],
+     [
+      "failure alert sent",
+      true
+     ],
+     [
+      "Ansible rollback.yml ran",
+      true
+     ],
+     [
+      "recovered alert sent",
+      true
+     ],
+     [
+      "container runs the v1 image again",
+      true
+     ]
+    ],
+    "passed": true,
+    "seconds": 69.79818177223206,
+    "to_alert": 0.1813955307006836,
+    "to_recovered": 33.81700325012207,
+    "to_give_up": null
+   },
+   "memory": {
+    "checks": [
+     [
+      "out-of-memory alert sent",
+      true
+     ],
+     [
+      "Ansible raise_memory.yml ran",
+      true
+     ],
+     [
+      "recovered alert sent",
+      true
+     ],
+     [
+      "memory limit is now 48 MB (was 32 MB)",
+      true
+     ]
+    ],
+    "passed": true,
+    "seconds": 35.12758207321167,
+    "to_alert": 1.1669418811798096,
+    "to_recovered": 34.64843440055847,
+    "to_give_up": null
+   },
+   "fails-again": {
+    "checks": [
+     [
+      "failure alert sent",
+      true
+     ],
+     [
+      "'failed again after recovery' alert sent",
+      true
+     ],
+     [
+      "'cannot be recovered' alert sent",
+      true
+     ]
+    ],
+    "passed": true,
+    "seconds": 2.6117985248565674,
+    "to_alert": 0.21777939796447754,
+    "to_recovered": 2.41896653175354,
+    "to_give_up": 2.41896653175354
+   },
+   "needs-human": {
+    "checks": [
+     [
+      "'cannot be recovered' alert sent",
+      true
+     ]
+    ],
+    "passed": true,
+    "seconds": 2.0963170528411865,
+    "to_alert": 1.8421297073364258,
+    "to_recovered": 1.8421297073364258,
+    "to_give_up": 1.8421297073364258
+   },
+   "memory-leak": {
+    "checks": [
+     [
+      "memory leak alert sent",
+      true
+     ]
+    ],
+    "passed": true,
+    "seconds": 23.60943365097046,
+    "to_alert": 23.126062631607056,
+    "to_recovered": null,
+    "to_give_up": null
+   }
+  }
+ },
+ {
+  "trial": 6,
+  "idle_cpu_percent": 0.06666666666666664,
+  "rss_mb": 38.421875,
+  "scenarios": {
+   "restart": {
+    "checks": [
+     [
+      "failure alert sent",
+      true
+     ],
+     [
+      "Ansible restart.yml ran",
+      true
+     ],
+     [
+      "recovered alert sent",
+      true
+     ],
+     [
+      "container is running again",
+      true
+     ]
+    ],
+    "passed": true,
+    "seconds": 33.12239050865173,
+    "to_alert": 0.18620538711547852,
+    "to_recovered": 32.65583801269531,
+    "to_give_up": null
+   },
+   "rollback": {
+    "checks": [
+     [
+      "good run of v1 saved",
+      true
+     ],
+     [
+      "failure alert sent",
+      true
+     ],
+     [
+      "Ansible rollback.yml ran",
+      true
+     ],
+     [
+      "recovered alert sent",
+      true
+     ],
+     [
+      "container runs the v1 image again",
+      true
+     ]
+    ],
+    "passed": true,
+    "seconds": 69.81485915184021,
+    "to_alert": 0.1947612762451172,
+    "to_recovered": 33.800153732299805,
+    "to_give_up": null
+   },
+   "memory": {
+    "checks": [
+     [
+      "out-of-memory alert sent",
+      true
+     ],
+     [
+      "Ansible raise_memory.yml ran",
+      true
+     ],
+     [
+      "recovered alert sent",
+      true
+     ],
+     [
+      "memory limit is now 48 MB (was 32 MB)",
+      true
+     ]
+    ],
+    "passed": true,
+    "seconds": 35.1207115650177,
+    "to_alert": 1.1680476665496826,
+    "to_recovered": 34.631407260894775,
+    "to_give_up": null
+   },
+   "fails-again": {
+    "checks": [
+     [
+      "failure alert sent",
+      true
+     ],
+     [
+      "'failed again after recovery' alert sent",
+      true
+     ],
+     [
+      "'cannot be recovered' alert sent",
+      true
+     ]
+    ],
+    "passed": true,
+    "seconds": 2.6064202785491943,
+    "to_alert": 0.2123866081237793,
+    "to_recovered": 2.3945302963256836,
+    "to_give_up": 2.3945302963256836
+   },
+   "needs-human": {
+    "checks": [
+     [
+      "'cannot be recovered' alert sent",
+      true
+     ]
+    ],
+    "passed": true,
+    "seconds": 2.095268726348877,
+    "to_alert": 1.7993755340576172,
+    "to_recovered": 1.7993755340576172,
+    "to_give_up": 1.7993755340576172
+   },
+   "memory-leak": {
+    "checks": [
+     [
+      "memory leak alert sent",
+      true
+     ]
+    ],
+    "passed": true,
+    "seconds": 23.113308906555176,
+    "to_alert": 23.091083526611328,
+    "to_recovered": null,
+    "to_give_up": null
+   }
+  }
+ },
+ {
+  "trial": 7,
+  "idle_cpu_percent": 0.1,
+  "rss_mb": 38.3671875,
+  "scenarios": {
+   "restart": {
+    "checks": [
+     [
+      "failure alert sent",
+      true
+     ],
+     [
+      "Ansible restart.yml ran",
+      true
+     ],
+     [
+      "recovered alert sent",
+      true
+     ],
+     [
+      "container is running again",
+      true
+     ]
+    ],
+    "passed": true,
+    "seconds": 33.11935544013977,
+    "to_alert": 0.19073987007141113,
+    "to_recovered": 32.654221057891846,
+    "to_give_up": null
+   },
+   "rollback": {
+    "checks": [
+     [
+      "good run of v1 saved",
+      true
+     ],
+     [
+      "failure alert sent",
+      true
+     ],
+     [
+      "Ansible rollback.yml ran",
+      true
+     ],
+     [
+      "recovered alert sent",
+      true
+     ],
+     [
+      "container runs the v1 image again",
+      true
+     ]
+    ],
+    "passed": true,
+    "seconds": 69.8007390499115,
+    "to_alert": 0.18851399421691895,
+    "to_recovered": 33.81538438796997,
+    "to_give_up": null
+   },
+   "memory": {
+    "checks": [
+     [
+      "out-of-memory alert sent",
+      true
+     ],
+     [
+      "Ansible raise_memory.yml ran",
+      true
+     ],
+     [
+      "recovered alert sent",
+      true
+     ],
+     [
+      "memory limit is now 48 MB (was 32 MB)",
+      true
+     ]
+    ],
+    "passed": true,
+    "seconds": 35.11919641494751,
+    "to_alert": 1.1646034717559814,
+    "to_recovered": 34.64659786224365,
+    "to_give_up": null
+   },
+   "fails-again": {
+    "checks": [
+     [
+      "failure alert sent",
+      true
+     ],
+     [
+      "'failed again after recovery' alert sent",
+      true
+     ],
+     [
+      "'cannot be recovered' alert sent",
+      true
+     ]
+    ],
+    "passed": true,
+    "seconds": 2.598224639892578,
+    "to_alert": 0.20278644561767578,
+    "to_recovered": 2.360579252243042,
+    "to_give_up": 2.360579252243042
+   },
+   "needs-human": {
+    "checks": [
+     [
+      "'cannot be recovered' alert sent",
+      true
+     ]
+    ],
+    "passed": true,
+    "seconds": 2.0945565700531006,
+    "to_alert": 1.8609871864318848,
+    "to_recovered": 1.8609871864318848,
+    "to_give_up": 1.8609871864318848
+   },
+   "memory-leak": {
+    "checks": [
+     [
+      "memory leak alert sent",
+      true
+     ]
+    ],
+    "passed": true,
+    "seconds": 21.611689805984497,
+    "to_alert": 21.169466733932495,
+    "to_recovered": null,
+    "to_give_up": null
+   }
+  }
+ },
+ {
+  "trial": 8,
+  "idle_cpu_percent": 0.1,
+  "rss_mb": 38.34765625,
+  "scenarios": {
+   "restart": {
+    "checks": [
+     [
+      "failure alert sent",
+      true
+     ],
+     [
+      "Ansible restart.yml ran",
+      true
+     ],
+     [
+      "recovered alert sent",
+      true
+     ],
+     [
+      "container is running again",
+      true
+     ]
+    ],
+    "passed": true,
+    "seconds": 33.12543034553528,
+    "to_alert": 0.20466184616088867,
+    "to_recovered": 32.657439947128296,
+    "to_give_up": null
+   },
+   "rollback": {
+    "checks": [
+     [
+      "good run of v1 saved",
+      true
+     ],
+     [
+      "failure alert sent",
+      true
+     ],
+     [
+      "Ansible rollback.yml ran",
+      true
+     ],
+     [
+      "recovered alert sent",
+      true
+     ],
+     [
+      "container runs the v1 image again",
+      true
+     ]
+    ],
+    "passed": true,
+    "seconds": 69.80389547348022,
+    "to_alert": 0.18573284149169922,
+    "to_recovered": 33.80294895172119,
+    "to_give_up": null
+   },
+   "memory": {
+    "checks": [
+     [
+      "out-of-memory alert sent",
+      true
+     ],
+     [
+      "Ansible raise_memory.yml ran",
+      true
+     ],
+     [
+      "recovered alert sent",
+      true
+     ],
+     [
+      "memory limit is now 48 MB (was 32 MB)",
+      true
+     ]
+    ],
+    "passed": true,
+    "seconds": 35.125956535339355,
+    "to_alert": 1.175309181213379,
+    "to_recovered": 34.62797737121582,
+    "to_give_up": null
+   },
+   "fails-again": {
+    "checks": [
+     [
+      "failure alert sent",
+      true
+     ],
+     [
+      "'failed again after recovery' alert sent",
+      true
+     ],
+     [
+      "'cannot be recovered' alert sent",
+      true
+     ]
+    ],
+    "passed": true,
+    "seconds": 2.60117244720459,
+    "to_alert": 0.1878809928894043,
+    "to_recovered": 2.3901336193084717,
+    "to_give_up": 2.3901336193084717
+   },
+   "needs-human": {
+    "checks": [
+     [
+      "'cannot be recovered' alert sent",
+      true
+     ]
+    ],
+    "passed": true,
+    "seconds": 2.089553117752075,
+    "to_alert": 1.7880868911743164,
+    "to_recovered": 1.7880868911743164,
+    "to_give_up": 1.7880868911743164
+   },
+   "memory-leak": {
+    "checks": [
+     [
+      "memory leak alert sent",
+      true
+     ]
+    ],
+    "passed": true,
+    "seconds": 23.1146183013916,
+    "to_alert": 23.097311973571777,
+    "to_recovered": null,
+    "to_give_up": null
+   }
+  }
+ },
+ {
+  "trial": 9,
+  "idle_cpu_percent": 0.1,
+  "rss_mb": 38.41015625,
+  "scenarios": {
+   "restart": {
+    "checks": [
+     [
+      "failure alert sent",
+      true
+     ],
+     [
+      "Ansible restart.yml ran",
+      true
+     ],
+     [
+      "recovered alert sent",
+      true
+     ],
+     [
+      "container is running again",
+      true
+     ]
+    ],
+    "passed": true,
+    "seconds": 33.12156867980957,
+    "to_alert": 0.22311186790466309,
+    "to_recovered": 32.65907335281372,
+    "to_give_up": null
+   },
+   "rollback": {
+    "checks": [
+     [
+      "good run of v1 saved",
+      true
+     ],
+     [
+      "failure alert sent",
+      true
+     ],
+     [
+      "Ansible rollback.yml ran",
+      true
+     ],
+     [
+      "recovered alert sent",
+      true
+     ],
+     [
+      "container runs the v1 image again",
+      true
+     ]
+    ],
+    "passed": true,
+    "seconds": 69.81075525283813,
+    "to_alert": 0.19629740715026855,
+    "to_recovered": 33.81374549865723,
+    "to_give_up": null
+   },
+   "memory": {
+    "checks": [
+     [
+      "out-of-memory alert sent",
+      true
+     ],
+     [
+      "Ansible raise_memory.yml ran",
+      true
+     ],
+     [
+      "recovered alert sent",
+      true
+     ],
+     [
+      "memory limit is now 48 MB (was 32 MB)",
+      true
+     ]
+    ],
+    "passed": true,
+    "seconds": 35.121840476989746,
+    "to_alert": 1.1711373329162598,
+    "to_recovered": 34.63779592514038,
+    "to_give_up": null
+   },
+   "fails-again": {
+    "checks": [
+     [
+      "failure alert sent",
+      true
+     ],
+     [
+      "'failed again after recovery' alert sent",
+      true
+     ],
+     [
+      "'cannot be recovered' alert sent",
+      true
+     ]
+    ],
+    "passed": true,
+    "seconds": 2.6012096405029297,
+    "to_alert": 0.18905067443847656,
+    "to_recovered": 2.344738006591797,
+    "to_give_up": 2.344738006591797
+   },
+   "needs-human": {
+    "checks": [
+     [
+      "'cannot be recovered' alert sent",
+      true
+     ]
+    ],
+    "passed": true,
+    "seconds": 2.092190742492676,
+    "to_alert": 1.842787504196167,
+    "to_recovered": 1.842787504196167,
+    "to_give_up": 1.842787504196167
+   },
+   "memory-leak": {
+    "checks": [
+     [
+      "memory leak alert sent",
+      true
+     ]
+    ],
+    "passed": true,
+    "seconds": 23.61758589744568,
+    "to_alert": 23.13162350654602,
+    "to_recovered": null,
+    "to_give_up": null
+   }
+  }
+ },
+ {
+  "trial": 10,
+  "idle_cpu_percent": 0.1,
+  "rss_mb": 38.4296875,
+  "scenarios": {
+   "restart": {
+    "checks": [
+     [
+      "failure alert sent",
+      true
+     ],
+     [
+      "Ansible restart.yml ran",
+      true
+     ],
+     [
+      "recovered alert sent",
+      true
+     ],
+     [
+      "container is running again",
+      true
+     ]
+    ],
+    "passed": true,
+    "seconds": 33.12078285217285,
+    "to_alert": 0.20531868934631348,
+    "to_recovered": 32.65386414527893,
+    "to_give_up": null
+   },
+   "rollback": {
+    "checks": [
+     [
+      "good run of v1 saved",
+      true
+     ],
+     [
+      "failure alert sent",
+      true
+     ],
+     [
+      "Ansible rollback.yml ran",
+      true
+     ],
+     [
+      "recovered alert sent",
+      true
+     ],
+     [
+      "container runs the v1 image again",
+      true
+     ]
+    ],
+    "passed": true,
+    "seconds": 69.80582642555237,
+    "to_alert": 0.20936846733093262,
+    "to_recovered": 33.81236004829407,
+    "to_give_up": null
+   },
+   "memory": {
+    "checks": [
+     [
+      "out-of-memory alert sent",
+      true
+     ],
+     [
+      "Ansible raise_memory.yml ran",
+      true
+     ],
+     [
+      "recovered alert sent",
+      true
+     ],
+     [
+      "memory limit is now 48 MB (was 32 MB)",
+      true
+     ]
+    ],
+    "passed": true,
+    "seconds": 35.12083053588867,
+    "to_alert": 1.1619389057159424,
+    "to_recovered": 34.63406801223755,
+    "to_give_up": null
+   },
+   "fails-again": {
+    "checks": [
+     [
+      "failure alert sent",
+      true
+     ],
+     [
+      "'failed again after recovery' alert sent",
+      true
+     ],
+     [
+      "'cannot be recovered' alert sent",
+      true
+     ]
+    ],
+    "passed": true,
+    "seconds": 2.6017398834228516,
+    "to_alert": 0.19705486297607422,
+    "to_recovered": 2.3501193523406982,
+    "to_give_up": 2.3501193523406982
+   },
+   "needs-human": {
+    "checks": [
+     [
+      "'cannot be recovered' alert sent",
+      true
+     ]
+    ],
+    "passed": true,
+    "seconds": 2.0947539806365967,
+    "to_alert": 1.8355815410614014,
+    "to_recovered": 1.8355815410614014,
+    "to_give_up": 1.8355815410614014
+   },
+   "memory-leak": {
+    "checks": [
+     [
+      "memory leak alert sent",
+      true
+     ]
+    ],
+    "passed": true,
+    "seconds": 23.61152482032776,
+    "to_alert": 23.126070499420166,
+    "to_recovered": null,
+    "to_give_up": null
+   }
+  }
+ }
+]

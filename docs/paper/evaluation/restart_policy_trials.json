@@ -1,0 +1,332 @@
+[
+ {
+  "trial": 1,
+  "restart": {
+   "status": "running",
+   "restarts": 1,
+   "oom": false,
+   "exit": 0
+  },
+  "rollback": {
+   "status": "exited",
+   "restarts": 5,
+   "oom": false,
+   "exit": 1
+  },
+  "memory": {
+   "status": "exited",
+   "restarts": 5,
+   "oom": true,
+   "exit": 1
+  },
+  "failagain": {
+   "status": "exited",
+   "restarts": 5,
+   "oom": false,
+   "exit": 1
+  },
+  "human": {
+   "status": "created",
+   "restarts": 0,
+   "oom": false,
+   "exit": 127
+  }
+ },
+ {
+  "trial": 2,
+  "restart": {
+   "status": "running",
+   "restarts": 1,
+   "oom": false,
+   "exit": 0
+  },
+  "rollback": {
+   "status": "exited",
+   "restarts": 5,
+   "oom": false,
+   "exit": 1
+  },
+  "memory": {
+   "status": "exited",
+   "restarts": 5,
+   "oom": true,
+   "exit": 1
+  },
+  "failagain": {
+   "status": "exited",
+   "restarts": 5,
+   "oom": false,
+   "exit": 1
+  },
+  "human": {
+   "status": "created",
+   "restarts": 0,
+   "oom": false,
+   "exit": 127
+  }
+ },
+ {
+  "trial": 3,
+  "restart": {
+   "status": "running",
+   "restarts": 1,
+   "oom": false,
+   "exit": 0
+  },
+  "rollback": {
+   "status": "exited",
+   "restarts": 5,
+   "oom": false,
+   "exit": 1
+  },
+  "memory": {
+   "status": "exited",
+   "restarts": 5,
+   "oom": true,
+   "exit": 1
+  },
+  "failagain": {
+   "status": "exited",
+   "restarts": 5,
+   "oom": false,
+   "exit": 1
+  },
+  "human": {
+   "status": "created",
+   "restarts": 0,
+   "oom": false,
+   "exit": 127
+  }
+ },
+ {
+  "trial": 4,
+  "restart": {
+   "status": "running",
+   "restarts": 1,
+   "oom": false,
+   "exit": 0
+  },
+  "rollback": {
+   "status": "exited",
+   "restarts": 5,
+   "oom": false,
+   "exit": 1
+  },
+  "memory": {
+   "status": "exited",
+   "restarts": 5,
+   "oom": true,
+   "exit": 1
+  },
+  "failagain": {
+   "status": "exited",
+   "restarts": 5,
+   "oom": false,
+   "exit": 1
+  },
+  "human": {
+   "status": "created",
+   "restarts": 0,
+   "oom": false,
+   "exit": 127
+  }
+ },
+ {
+  "trial": 5,
+  "restart": {
+   "status": "running",
+   "restarts": 1,
+   "oom": false,
+   "exit": 0
+  },
+  "rollback": {
+   "status": "exited",
+   "restarts": 5,
+   "oom": false,
+   "exit": 1
+  },
+  "memory": {
+   "status": "exited",
+   "restarts": 5,
+   "oom": true,
+   "exit": 1
+  },
+  "failagain": {
+   "status": "exited",
+   "restarts": 5,
+   "oom": false,
+   "exit": 1
+  },
+  "human": {
+   "status": "created",
+   "restarts": 0,
+   "oom": false,
+   "exit": 127
+  }
+ },
+ {
+  "trial": 6,
+  "restart": {
+   "status": "running",
+   "restarts": 1,
+   "oom": false,
+   "exit": 0
+  },
+  "rollback": {
+   "status": "exited",
+   "restarts": 5,
+   "oom": false,
+   "exit": 1
+  },
+  "memory": {
+   "status": "exited",
+   "restarts": 5,
+   "oom": true,
+   "exit": 1
+  },
+  "failagain": {
+   "status": "exited",
+   "restarts": 5,
+   "oom": false,
+   "exit": 1
+  },
+  "human": {
+   "status": "created",
+   "restarts": 0,
+   "oom": false,
+   "exit": 127
+  }
+ },
+ {
+  "trial": 7,
+  "restart": {
+   "status": "running",
+   "restarts": 1,
+   "oom": false,
+   "exit": 0
+  },
+  "rollback": {
+   "status": "exited",
+   "restarts": 5,
+   "oom": false,
+   "exit": 1
+  },
+  "memory": {
+   "status": "exited",
+   "restarts": 5,
+   "oom": true,
+   "exit": 1
+  },
+  "failagain": {
+   "status": "exited",
+   "restarts": 5,
+   "oom": false,
+   "exit": 1
+  },
+  "human": {
+   "status": "created",
+   "restarts": 0,
+   "oom": false,
+   "exit": 127
+  }
+ },
+ {
+  "trial": 8,
+  "restart": {
+   "status": "running",
+   "restarts": 1,
+   "oom": false,
+   "exit": 0
+  },
+  "rollback": {
+   "status": "exited",
+   "restarts": 5,
+   "oom": false,
+   "exit": 1
+  },
+  "memory": {
+   "status": "exited",
+   "restarts": 5,
+   "oom": true,
+   "exit": 1
+  },
+  "failagain": {
+   "status": "exited",
+   "restarts": 5,
+   "oom": false,
+   "exit": 1
+  },
+  "human": {
+   "status": "created",
+   "restarts": 0,
+   "oom": false,
+   "exit": 127
+  }
+ },
+ {
+  "trial": 9,
+  "restart": {
+   "status": "running",
+   "restarts": 1,
+   "oom": false,
+   "exit": 0
+  },
+  "rollback": {
+   "status": "exited",
+   "restarts": 5,
+   "oom": false,
+   "exit": 1
+  },
+  "memory": {
+   "status": "exited",
+   "restarts": 5,
+   "oom": true,
+   "exit": 1
+  },
+  "failagain": {
+   "status": "exited",
+   "restarts": 5,
+   "oom": false,
+   "exit": 1
+  },
+  "human": {
+   "status": "created",
+   "restarts": 0,
+   "oom": false,
+   "exit": 127
+  }
+ },
+ {
+  "trial": 10,
+  "restart": {
+   "status": "running",
+   "restarts": 1,
+   "oom": false,
+   "exit": 0
+  },
+  "rollback": {
+   "status": "exited",
+   "restarts": 5,
+   "oom": false,
+   "exit": 1
+  },
+  "memory": {
+   "status": "exited",
+   "restarts": 5,
+   "oom": true,
+   "exit": 1
+  },
+  "failagain": {
+   "status": "exited",
+   "restarts": 5,
+   "oom": false,
+   "exit": 1
+  },
+  "human": {
+   "status": "created",
+   "restarts": 0,
+   "oom": false,
+   "exit": 127
+  }
+ }
+]
